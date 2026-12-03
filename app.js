@@ -1145,6 +1145,158 @@
     };
   }
 
+  // 酒店到站的步行时间：直线距离 × 1.3 ÷ 80 米/分钟，向上取整
+  function walkMinutesForDistance(distance) {
+    var meters = Number(distance);
+    if (!isFinite(meters) || meters <= 0) return 0;
+    return Math.ceil(meters * 1.3 / 80);
+  }
+
+  // 在入口适配高德方案，时间计算使用统一的路段、坐标和站点角色。
+  function buildSegmentTimeline(plan) {
+    var segments = planSegments(plan).map(function (segment) {
+      var ends = segmentStations(segment);
+      return { time: segment.time, distance: segment.distance, path: segmentPathPoints(segment),
+        on: ends.on, off: ends.off };
+    });
+    return makeTimeline(segments, plan && plan.time);
+  }
+
+  function computeStationToB(plan, stations) {
+    return stationTimes(buildSegmentTimeline(plan), stations || []);
+  }
+
+  function makeTimeline(segments, planSeconds) {
+    var known = 0;
+    var missing = [];
+    var metrics = segments.map(function (segment) {
+      var path = segment.path;
+      var cumulative = pathCumulative(path);
+      var length = cumulative[cumulative.length - 1];
+      var forward = true;
+      if (length && segment.on && segment.off) {
+        var on = projectPointOnPath([segment.on.lng, segment.on.lat], path, cumulative);
+        var off = projectPointOnPath([segment.off.lng, segment.off.lat], path, cumulative);
+        forward = on.s <= off.s;
+      }
+      var seconds = Number(segment.time);
+      var time = isFinite(seconds) && seconds > 0 ? seconds : null;
+      var item = { path: path, cumulative: cumulative, length: length, forward: forward,
+        weight: length || Number(segment.distance) || 0, time: time };
+      if (time === null) missing.push(item);
+      else known += time;
+      return item;
+    });
+    var total = Number(planSeconds);
+    var hasTotal = isFinite(total) && total > 0;
+    if (hasTotal && total > known && missing.length) {
+      var measured = missing.filter(function (item) { return item.weight > 0; });
+      var sum = measured.reduce(function (n, item) { return n + item.weight; }, 0);
+      var fallback = measured.length ? sum / measured.length : 1;
+      var weights = sum + fallback * (missing.length - measured.length);
+      missing.forEach(function (item) {
+        item.time = (total - known) * (item.weight > 0 ? item.weight : fallback) / weights;
+      });
+    }
+    return { metrics: metrics, totalSeconds: hasTotal ? total : (missing.length ? null : known) };
+  }
+
+  function stationTimes(timeline, stations) {
+    var metrics = timeline.metrics;
+    var suffix = new Array(metrics.length + 1);
+    suffix[metrics.length] = 0;
+    for (var i = metrics.length - 1; i >= 0; i -= 1) {
+      var time = metrics[i].time;
+      suffix[i] = time === null || suffix[i + 1] === null ? null : time + suffix[i + 1];
+    }
+
+    var map = {};
+    stations.forEach(function (station) {
+      var best = null;
+      (station.visits || []).forEach(function (visit) {
+        var index = visit.segmentIndex;
+        var item = metrics[index];
+        if (!item || suffix[index + 1] === null) return;
+        var remaining = suffix[index + 1];
+        if (visit.role !== 'off') {
+          if (item.time === null) return;
+          var fraction = 1;
+          if (visit.role === 'via') {
+            if (!item.length) return;
+            var projection = projectPointOnPath([station.lng, station.lat], item.path, item.cumulative);
+            var ratio = Math.max(0, Math.min(1, projection.s / item.length));
+            fraction = item.forward ? 1 - ratio : ratio;
+          }
+          remaining += fraction * item.time;
+        }
+        if (best === null || remaining < best) best = remaining;
+      });
+      if (best !== null) map[station.key] = { seconds: best, minutes: Math.round(best / 60) };
+    });
+    return { map: map, metrics: metrics, totalSeconds: timeline.totalSeconds };
+  }
+
+  function shopCommute(options, routeKeys, stationMap) {
+    var result = { inPlanSegment: false, walkMinutes: null, rideMinutes: null,
+      toBMinutes: null, commuteStationKey: '', commuteStationName: '' };
+    options.forEach(function (option) {
+      if (!routeKeys[option.stationKey]) return;
+      result.inPlanSegment = true;
+      var time = stationMap[option.stationKey];
+      if (!time) return;
+      var walk = walkMinutesForDistance(option.distance);
+      var total = walk + time.minutes;
+      if (result.toBMinutes !== null && total >= result.toBMinutes) return;
+      result.walkMinutes = walk;
+      result.rideMinutes = time.minutes;
+      result.toBMinutes = total;
+      result.commuteStationKey = option.stationKey;
+      result.commuteStationName = option.stationName;
+    });
+    result.timeMissing = result.inPlanSegment && result.toBMinutes === null;
+    return result;
+  }
+
+  // 给店铺补上步行/乘车/总时间；段外站标 null 并记录调试统计
+  function applyShopTimes() {
+    var plan = state.plans[state.selectedPlanIndex];
+    var routeStations = state.stations || [];
+    var routeKeys = {};
+    routeStations.forEach(function (station) {
+      routeKeys[station.key || stationKeys(station)[0]] = true;
+    });
+    var estimate = computeStationToB(plan, routeStations);
+    var shops = Object.keys(state.poiShops).map(function (id) { return state.poiShops[id]; });
+    var totals = [];
+    var externalShopKeys = {};
+
+    shops.forEach(function (shop) {
+      var options = shop.stationOptions ? Object.values(shop.stationOptions) : [shop];
+      Object.assign(shop, shopCommute(options, routeKeys, estimate.map));
+      if (shop.toBMinutes !== null) totals.push(shop.toBMinutes);
+      if (!shop.inPlanSegment) externalShopKeys[shop.stationKey] = true;
+    });
+
+    var outsideStations = 0;
+    if (state.poiActive && state.poiStations.length) {
+      state.poiStations.forEach(function (station) {
+        var key = station.key || stationKeys(station)[0];
+        // 只统计用户真正加载过的段外站，不把整条线未查的站都算进来
+        if (!routeKeys[key] && state.poiQueried[key]) outsideStations += 1;
+      });
+    }
+    outsideStations = Math.max(outsideStations, Object.keys(externalShopKeys).length);
+
+    state.debug.timeEstimate = {
+      planMinutes: estimate.totalSeconds === null ? null : Math.round(estimate.totalSeconds / 60),
+      estimatedStations: Object.keys(estimate.map).length,
+      outsideStations: outsideStations,
+      minTotal: totals.length ? Math.min.apply(null, totals) : null,
+      maxTotal: totals.length ? Math.max.apply(null, totals) : null,
+    };
+    return shops;
+  }
+
   // 合并所有方案的地铁/公交站点，按站点 id 或坐标去重，并标注角色
   // lineStations: { 线路名: { stations: [{name,id,lng,lat}], ... } }，来自 LineSearch
   function buildStations(plans, lineStations) {
@@ -1156,7 +1308,7 @@
     var byKey = {};
     var list = [];
 
-    function touch(stop, planIndex) {
+    function touch(stop, planIndex, segmentIndex, role) {
       if (!stop) return null;
       var keys = stationKeys(stop);
       var station = null;
@@ -1174,11 +1326,13 @@
           board: false,
           alight: false,
           via: false,
+          visits: [],
           planIndexes: [],
           lines: [],
         };
         list.push(station);
       }
+      if (role) station.visits.push({ segmentIndex: segmentIndex, role: role });
       // 两种键都指向同一个站，后续带 id 或不带 id 的记录都能合并
       keys.forEach(function (key) { byKey[key] = station; });
       if (station.planIndexes.indexOf(planIndex) < 0) station.planIndexes.push(planIndex);
@@ -1192,7 +1346,7 @@
     plans.forEach(function (plan, planIndex) {
       try {
         var previousOff = null;
-        planSegments(plan).forEach(function (segment) {
+        planSegments(plan).forEach(function (segment, segmentIndex) {
           var mode = segmentMode(segment);
           if (!mode || mode === 'WALK') return; // 步行段没有站点角色
 
@@ -1205,7 +1359,8 @@
           if (slice.stops.length) {
             // 只画这一段内的站：段首上车站、段尾下车站、中间途经站
             slice.stops.forEach(function (stop, stopIndex) {
-              var station = touch(stop, planIndex);
+              var role = stopIndex === 0 ? 'on' : (stopIndex === slice.stops.length - 1 ? 'off' : 'via');
+              var station = touch(stop, planIndex, segmentIndex, role);
               if (!station) return;
               addLine(station, lineName);
               if (stopIndex === 0) station.board = true;
@@ -1221,14 +1376,14 @@
           } else {
             // 站序列拿不到：退回只画上下车站（结果面板会明确提示）
             if (ends.on) {
-              var boardStation = touch(ends.on, planIndex);
+              var boardStation = touch(ends.on, planIndex, segmentIndex, 'on');
               if (boardStation) {
                 boardStation.board = true;
                 addLine(boardStation, lineName);
               }
             }
             if (ends.off) {
-              var alightStation = touch(ends.off, planIndex);
+              var alightStation = touch(ends.off, planIndex, segmentIndex, 'off');
               if (alightStation) {
                 alightStation.alight = true;
                 addLine(alightStation, lineName);
@@ -1244,7 +1399,7 @@
               toArrayLike(ends.legacy.via_stops).forEach(function (rawStop) {
                 var stop = normalizeStop(rawStop);
                 if (!stop) return;
-                var viaStation = touch(stop, planIndex);
+                var viaStation = touch(stop, planIndex, segmentIndex, 'via');
                 if (viaStation) {
                   viaStation.via = true;
                   addLine(viaStation, lineName);
@@ -1330,6 +1485,7 @@
       poiCoveredStations: 0,
       poiFullLineStations: 0,
       detailFields: null,
+      timeEstimate: null,
       drawErrors: [],
       lineSearch: [],
       lineSearchSupported: '',
@@ -1709,6 +1865,7 @@
   function searchPoisNearStation(station, categories, radius, city) {
     return new Promise(function (resolve) {
       var AMap = state.AMap;
+      var token = state.poiQueryToken;
       var PlaceSearchCtor = AMap.PlaceSearch;
       if (!PlaceSearchCtor) {
         resolve({ status: 'unsupported', info: 'AMap.PlaceSearch 不存在', pois: [] });
@@ -1726,9 +1883,10 @@
       function finish(value) {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
         resolve(value);
       }
-      setTimeout(function () {
+      var timer = setTimeout(function () {
         finish({ status: 'timeout', info: '周边搜索超时', pois: [] });
       }, 10000);
 
@@ -1748,14 +1906,25 @@
         }
         state.debug.poiRequests = (state.debug.poiRequests || 0) + 1;
         search.searchNearBy(keyword, center, radius, function (status, result) {
+          if (settled) return;
+          if (token !== state.poiQueryToken) {
+            finish({ status: 'cancelled', pois: [] });
+            return;
+          }
+          var info = typeof result === 'string' ? result : (result && result.info) || '';
+          if (status !== 'complete' && status !== 'no_data') {
+            finish({ status: status, info: info, pois: [] });
+            return;
+          }
           var pois = extractPois(result, station, categories);
-          var info = (result && result.info) || '';
           if (pois.length) {
             finish({ status: status, info: info, pois: pois });
             return;
           }
           if (!useTypes) {
-            request('', true);
+            try { request('', true); } catch (err) {
+              finish({ status: 'error', info: messageOf(err), pois: [] });
+            }
             return;
           }
           finish({ status: status, info: info, pois: [] });
@@ -1792,6 +1961,10 @@
         stationKey: poiStationKey(station),
       };
       var existing = state.poiShops[candidate.id];
+      var options = existing ? existing.stationOptions : {};
+      options[candidate.stationKey] = { stationKey: candidate.stationKey,
+        stationName: station.name, distance: poi.distance };
+      candidate.stationOptions = options;
       if (!existing || candidate.distance < existing.distance) {
         state.poiShops[candidate.id] = candidate;
       }
@@ -1799,6 +1972,7 @@
   }
 
   function ensurePoiForStation(station, categories, radius, city) {
+    var token = state.poiQueryToken;
     var cacheKey = poiCacheKey(city, station, categories, radius);
     var stationKey = poiStationKey(station);
     if (state.poiCache[cacheKey]) {
@@ -1808,13 +1982,13 @@
       return Promise.resolve(state.poiCache[cacheKey]);
     }
     return searchPoisNearStation(station, categories, radius, city).then(function (result) {
-      state.poiCache[cacheKey] = result;
-      state.poiQueried[stationKey] = true;
-      if (result.pois.length) {
+      if (token !== state.poiQueryToken) return result;
+      if (result.status === 'complete' || result.status === 'no_data') {
+        state.poiCache[cacheKey] = result;
+        state.poiQueried[stationKey] = true;
         mergePoiShops(result.pois, station);
       } else {
-        state.debug.poiErrors.push(station.name + '：' + (result.status || 'no_data') +
-          (result.info ? '（' + result.info + '）' : ''));
+        state.debug.poiErrors.push(station.name + '：' + (result.info || result.status));
       }
       return result;
     });
@@ -2064,8 +2238,12 @@
     if (shop.stationName) {
       appendShopRow('最近站', shop.stationName + ' · ' + formatDistance(shop.distance));
     }
-    if (shop.toBMinutes) {
-      appendShopRow('到 B 总时间', '约 ' + Math.round(shop.toBMinutes) + ' 分钟');
+    if (shop.inPlanSegment === false) {
+      appendShopRow('到 B 总时间', '不在经过段内');
+    } else if (typeof shop.toBMinutes === 'number' && isFinite(shop.toBMinutes)) {
+      appendShopRow('到 B 总时间', shopTimeText(shop));
+    } else {
+      appendShopRow('到 B 总时间', '时间估算缺失');
     }
   }
 
@@ -2082,6 +2260,7 @@
 
   function openShopCard(shop) {
     if (!shop || !els.shopCard) return;
+    if (shop.id && state.poiShops[shop.id]) applyShopTimes();
     state.shopCardShop = shop;
     els.shopCard.hidden = false;
     if (els.shopCardSheet) els.shopCardSheet.scrollTop = 0;
@@ -2173,16 +2352,30 @@
     });
   }
 
+  function shopTimeText(shop) {
+    if (typeof shop.toBMinutes === 'number' && isFinite(shop.toBMinutes)) {
+      return '步行至' + shop.commuteStationName + ' ' + shop.walkMinutes + ' 分 + 到 B ' + shop.rideMinutes +
+        ' 分 = ' + shop.toBMinutes + ' 分';
+    }
+    if (shop.inPlanSegment === false) return '不在经过段内';
+    return '时间估算缺失';
+  }
+
   function renderPoiList() {
-    var shops = Object.keys(state.poiShops).map(function (id) { return state.poiShops[id]; });
-    shops.sort(function (a, b) { return a.distance - b.distance; });
+    var shops = applyShopTimes();
+    shops.sort(function (a, b) {
+      var aTime = (typeof a.toBMinutes === 'number' && isFinite(a.toBMinutes)) ? a.toBMinutes : Infinity;
+      var bTime = (typeof b.toBMinutes === 'number' && isFinite(b.toBMinutes)) ? b.toBMinutes : Infinity;
+      if (aTime !== bTime) return aTime - bTime;
+      return a.distance - b.distance;
+    });
     var covered = {};
     shops.forEach(function (shop) { covered[shop.stationKey] = true; });
     state.debug.poiShopCount = shops.length;
     state.debug.poiCoveredStations = Object.keys(covered).length;
     if (els.poiStats) {
       els.poiStats.textContent = '共 ' + shops.length + ' 家店，覆盖 ' +
-        Object.keys(covered).length + ' 个站';
+        Object.keys(covered).length + ' 个站 · 按到 B 总时间排序';
     }
     if (!els.poiList) return;
     if (!shops.length) {
@@ -2191,11 +2384,14 @@
       return;
     }
     els.poiList.innerHTML = shops.map(function (shop) {
+      var hasTime = typeof shop.toBMinutes === 'number' && isFinite(shop.toBMinutes);
       return '<li><button type="button" class="poi-item" data-shop-id="' + escapeHtml(shop.id) + '">' +
         '<span class="poi-name">' + escapeHtml(shop.name) + '</span>' +
         '<span class="poi-cat">' + escapeHtml(shop.category) + '</span>' +
+        '<span class="poi-time' + (hasTime ? '' : ' poi-time-muted') + '">' +
+        escapeHtml(shopTimeText(shop)) + '</span>' +
         '<span class="poi-meta">最近站 ' + escapeHtml(shop.stationName) +
-        ' · ' + formatDistance(shop.distance) + '</span>' +
+        ' · 直线 ' + formatDistance(shop.distance) + '</span>' +
         '</button></li>';
     }).join('');
   }
@@ -2230,6 +2426,8 @@
 
   // 品类/半径变了：保留整条线叠加，清掉旧店铺结果与已查标记，等用户重新查询
   function resetPoiResults() {
+    clearPoiNotice();
+    if (state.poiLoading) setStatus('');
     closeShopCard();
     removeOverlayList(state.poiOverlays);
     state.poiOverlays = [];
@@ -2253,6 +2451,7 @@
   }
 
   function resetPoiState() {
+    clearPoiNotice();
     removeOverlayList(state.poiOverlays);
     state.poiOverlays = [];
     removeOverlayList(state.poiLineOverlays);
@@ -2276,6 +2475,7 @@
       state.debug.poiShopCount = 0;
       state.debug.poiCoveredStations = 0;
       state.debug.poiFullLineStations = 0;
+      state.debug.timeEstimate = null;
     }
     renderPoiPanel();
   }
@@ -2307,11 +2507,14 @@
     renderPoiPanel();
     setStatus('正在查询 ' + stations.length + ' 个站点的周边…');
 
+    var failedStations = [];
     var chain = Promise.resolve();
     stations.forEach(function (station) {
       chain = chain.then(function () {
         if (token !== state.poiQueryToken) return null;
-        return ensurePoiForStation(station, categories, radius, city);
+        return ensurePoiForStation(station, categories, radius, city).then(function () {
+          if (!state.poiQueried[poiStationKey(station)]) failedStations.push(station.name);
+        });
       });
     });
     chain.then(function () {
@@ -2322,7 +2525,12 @@
       renderPoiPanel();
       renderStationList();
       fitOverlays('poi-shops');
-      setStatus('周边查询完成：共 ' + state.debug.poiShopCount + ' 家店。');
+      if (failedStations.length) {
+        showPoiNotice(failedStations.join('、') + ' 查询失败，可点「加载此站」重试。');
+        setStatus('已取得 ' + state.debug.poiShopCount + ' 家店，' + failedStations.length + ' 个站查询失败。');
+      } else {
+        setStatus('周边查询完成：共 ' + state.debug.poiShopCount + ' 家店。');
+      }
     }).catch(function (err) {
       if (token !== state.poiQueryToken) return;
       state.poiLoading = false;
@@ -2676,6 +2884,16 @@
         '；biz_ext keys=' + (detailFields.bizKeys || '无'));
     } else {
       lines.push('详情字段：尚未打开店铺');
+    }
+    var timeEstimate = d.timeEstimate;
+    if (timeEstimate) {
+      lines.push('时间估算：方案总 ' + (timeEstimate.planMinutes === null ? '未知' : timeEstimate.planMinutes) + ' 分；估算站 ' +
+        timeEstimate.estimatedStations + ' 个；段外站 ' + timeEstimate.outsideStations +
+        ' 个；最长/最短总时间 ' +
+        (timeEstimate.maxTotal === null ? '-' : timeEstimate.maxTotal) + '/' +
+        (timeEstimate.minTotal === null ? '-' : timeEstimate.minTotal) + ' 分');
+    } else {
+      lines.push('时间估算：尚未计算');
     }
     if (d.poiErrors && d.poiErrors.length) {
       lines.push('周边错误：' + d.poiErrors.slice(0, 5).join('；'));
@@ -3507,6 +3725,11 @@
     poiTypeCodes: poiTypeCodes,
     mergePoiShops: mergePoiShops,
     extractPois: extractPois,
+    walkMinutesForDistance: walkMinutesForDistance,
+    buildSegmentTimeline: buildSegmentTimeline,
+    computeStationToB: computeStationToB,
+    applyShopTimes: applyShopTimes,
+    shopTimeText: shopTimeText,
     buildCtripUrl: buildCtripUrl,
     formatPoiCost: formatPoiCost,
     openShopCard: openShopCard,
