@@ -5,10 +5,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 // 按页面的普通 script 顺序加载，只替换高德服务与 DOM 启动事件。
-function loadApp() {
+function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
   const root = path.resolve(__dirname, '..');
   const context = vm.createContext({
-    window: {}, document: { readyState: 'loading', addEventListener() {} },
+    window: {}, document,
     console, setTimeout, clearTimeout,
   });
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -129,4 +129,79 @@ test('查询失败可重试，明确无结果可复用', async () => {
   assert.equal(app.state.poiQueried[a.key], true);
   await query();
   assert.equal(requests.length, 0);
+});
+
+test('会展中心附近的店铺比较直接步行和经站时间，采用当前查询的终点名称', () => {
+  const { app } = loadApp();
+  const s = app.state;
+  const plan = { segments: [ride(a, b, 1200), { transit_mode: 'WALK', time: 900 }] };
+  s.plans = [plan];
+  s.selectedPlanIndex = 0;
+  s.dest = stop('杭州大会展中心', 120.032);
+  s.stations = app.buildStations([plan], {});
+  app.mergePoiShops([{ id: 'hotel', lng: 120.031, lat: 30, distance: 1020 }], b);
+  const [shop] = app.applyShopTimes();
+  assert.equal(shop.viaMinutes, 32);
+  assert.equal(shop.walkFromStation, true);
+  assert.equal(shop.toBMinutes, 2);
+  assert.equal(app.shopTimeText(shop), '到杭州大会展中心 · 直接步行约 2 分钟');
+  s.dest = stop('另一场馆', 120.12);
+  app.applyShopTimes();
+  assert.equal(app.shopTimeText(shop), '到另一场馆 · 经B约 32 分钟');
+});
+
+test('段外店铺可直接步行，同坐标耗时为零', () => {
+  const { app } = loadApp();
+  app.state.dest = end;
+  app.mergePoiShops([{ id: 'hotel', lng: end.lng, lat: end.lat, distance: 100 }], c);
+  const [shop] = app.applyShopTimes();
+  assert.equal(shop.inPlanSegment, false);
+  assert.equal(shop.toBMinutes, 0);
+  assert.equal(shop.mode, 'direct');
+});
+
+test('列表按两种走法的较短时间排序，打开详情才核对高德步行路线', async () => {
+  function element() {
+    return { children: [], addEventListener() {}, classList: { add() {} },
+      appendChild(child) { this.children.push(child); },
+      set innerHTML(value) { this.html = value; this.children = []; },
+      get innerHTML() { return this.html; } };
+  }
+  const els = {};
+  for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
+    'shop-card', 'shop-card-rows', 'poi-list', 'poi-stats']) els[id] = element();
+  const { app } = loadApp({ readyState: 'complete', getElementById: id => els[id],
+    createElement: element, addEventListener() {} });
+  const calls = [];
+  const s = app.state;
+  s.AMap.Walking = class {
+    search(origin, dest, callback) { calls.push({ dest, callback }); }
+  };
+  const plan = { segments: [ride(a, b, 1200), { transit_mode: 'WALK', time: 900 }] };
+  s.dest = stop('杭州大会展中心', 120.032);
+  s.plans = [plan];
+  s.selectedPlanIndex = 0;
+  s.stations = app.buildStations([plan], {});
+  app.mergePoiShops([{ id: 'far', lng: 120, lat: 30, distance: 10 }], a);
+  app.mergePoiShops([{ id: 'near', lng: 120.031, lat: 30, distance: 1020 }], b);
+  app.renderPoiList();
+  const html = els['poi-list'].innerHTML;
+  assert.match(html, /data-shop-id="near".*data-shop-id="far"/);
+  assert.match(els['poi-stats'].textContent, /按到杭州大会展中心的预计时间排序/);
+  assert.equal(calls.length, 0);
+  const hotel = s.poiShops.near;
+  app.openShopCard(hotel);
+  assert.equal(calls.length, 2);
+  for (const { dest, callback } of calls) {
+    const direct = dest[0] === s.dest.lng;
+    callback('complete', { routes: [{ time: direct ? 2400 : 600, distance: direct ? 3100 : 650 }] });
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  const rows = Object.fromEntries(els['shop-card-rows'].children.map(row => row.children.map(cell => cell.textContent)));
+  assert.equal(rows['到杭州大会展中心'], '经B约 25 分钟');
+  assert.match(rows['直接步行'], /高德路线约 40 分钟/);
+  assert.match(rows['经站路线'], /再步行到杭州大会展中心约 15 分钟/);
+  assert.equal(hotel.toBMinutes, 2);
+  app.openShopCard(hotel);
+  assert.equal(calls.length, 2);
 });

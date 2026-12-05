@@ -13,6 +13,8 @@
 (function () {
   'use strict';
 
+  var travelTime = window.MetroTravelTime;
+
   // 多方案路线配色（方案 1 最醒目）
   var ROUTE_COLORS = ['#2563eb', '#ea580c', '#059669', '#7c3aed', '#0891b2'];
   // setFitView 的留白：上、右、下、左
@@ -993,57 +995,6 @@
     };
   }
 
-  // 米制距离（等距圆柱近似，城市尺度够用）
-  function distanceMeters(a, b) {
-    var lat = (a[1] + b[1]) / 2 * Math.PI / 180;
-    var dx = (b[0] - a[0]) * 111320 * Math.cos(lat);
-    var dy = (b[1] - a[1]) * 110540;
-    return Math.sqrt(dx * dx + dy * dy);
-  }
-
-  function pathCumulative(path) {
-    var cumulative = [0];
-    for (var i = 1; i < path.length; i += 1) {
-      cumulative.push(cumulative[i - 1] + distanceMeters(path[i - 1], path[i]));
-    }
-    return cumulative;
-  }
-
-  // 点投影到折线：返回里程 s（米）、垂直距离、投影点坐标
-  function projectPointOnPath(point, path, cumulative) {
-    var best = { s: 0, distance: Infinity, lng: point[0], lat: point[1], segmentIndex: -1, t: 0 };
-    var lat0 = point[1] * Math.PI / 180;
-    var mPerLng = 111320 * Math.cos(lat0);
-    var mPerLat = 110540;
-    for (var i = 1; i < path.length; i += 1) {
-      var a = path[i - 1];
-      var b = path[i];
-      var ax = (a[0] - point[0]) * mPerLng;
-      var ay = (a[1] - point[1]) * mPerLat;
-      var bx = (b[0] - point[0]) * mPerLng;
-      var by = (b[1] - point[1]) * mPerLat;
-      var vx = bx - ax;
-      var vy = by - ay;
-      var lenSq = vx * vx + vy * vy;
-      var t = lenSq ? -(ax * vx + ay * vy) / lenSq : 0;
-      t = Math.max(0, Math.min(1, t));
-      var px = ax + t * vx;
-      var py = ay + t * vy;
-      var dist = Math.sqrt(px * px + py * py);
-      if (dist < best.distance) {
-        best = {
-          s: cumulative[i - 1] + t * Math.sqrt(lenSq),
-          distance: dist,
-          lng: point[0] + px / mPerLng,
-          lat: point[1] + py / mPerLat,
-          segmentIndex: i - 1,
-          t: t,
-        };
-      }
-    }
-    return best;
-  }
-
   function keptHasStation(kept, stop) {
     return kept.some(function (item) {
       return sameStation(item.stop, stop) ||
@@ -1083,9 +1034,9 @@
       });
     }
 
-    var cumulative = pathCumulative(path);
-    var onProjection = projectPointOnPath([ends.on.lng, ends.on.lat], path, cumulative);
-    var offProjection = projectPointOnPath([ends.off.lng, ends.off.lat], path, cumulative);
+    var cumulative = travelTime.pathCumulative(path);
+    var onProjection = travelTime.projectPointOnPath([ends.on.lng, ends.on.lat], path, cumulative);
+    var offProjection = travelTime.projectPointOnPath([ends.off.lng, ends.off.lat], path, cumulative);
     if (!isFinite(onProjection.s) || !isFinite(offProjection.s)) {
       var fallback2 = segmentSliceStations(segment, lineInfo);
       return Object.assign({}, fallback2, {
@@ -1104,7 +1055,7 @@
     var kept = [];
     var dropped = [];
     sequence.forEach(function (stop) {
-      var projection = projectPointOnPath([stop.lng, stop.lat], path, cumulative);
+      var projection = travelTime.projectPointOnPath([stop.lng, stop.lat], path, cumulative);
       if (projection.distance > 300 || projection.s < low - 1 || projection.s > high + 1) {
         dropped.push(stop.name);
         return;
@@ -1145,119 +1096,21 @@
     };
   }
 
-  // 酒店到站的步行时间：直线距离 × 1.3 ÷ 80 米/分钟，向上取整
-  function walkMinutesForDistance(distance) {
-    var meters = Number(distance);
-    if (!isFinite(meters) || meters <= 0) return 0;
-    return Math.ceil(meters * 1.3 / 80);
-  }
-
   // 在入口适配高德方案，时间计算使用统一的路段、坐标和站点角色。
   function buildSegmentTimeline(plan) {
     var segments = planSegments(plan).map(function (segment) {
       var ends = segmentStations(segment);
-      return { time: segment.time, distance: segment.distance, path: segmentPathPoints(segment),
+      return { mode: segmentMode(segment), time: segment.time, distance: segment.distance, path: segmentPathPoints(segment),
         on: ends.on, off: ends.off };
     });
-    return makeTimeline(segments, plan && plan.time);
+    return travelTime.makeTimeline(segments, plan && plan.time);
   }
 
   function computeStationToB(plan, stations) {
-    return stationTimes(buildSegmentTimeline(plan), stations || []);
+    return travelTime.stationTimes(buildSegmentTimeline(plan), stations || []);
   }
 
-  function makeTimeline(segments, planSeconds) {
-    var known = 0;
-    var missing = [];
-    var metrics = segments.map(function (segment) {
-      var path = segment.path;
-      var cumulative = pathCumulative(path);
-      var length = cumulative[cumulative.length - 1];
-      var forward = true;
-      if (length && segment.on && segment.off) {
-        var on = projectPointOnPath([segment.on.lng, segment.on.lat], path, cumulative);
-        var off = projectPointOnPath([segment.off.lng, segment.off.lat], path, cumulative);
-        forward = on.s <= off.s;
-      }
-      var seconds = Number(segment.time);
-      var time = isFinite(seconds) && seconds > 0 ? seconds : null;
-      var item = { path: path, cumulative: cumulative, length: length, forward: forward,
-        weight: length || Number(segment.distance) || 0, time: time };
-      if (time === null) missing.push(item);
-      else known += time;
-      return item;
-    });
-    var total = Number(planSeconds);
-    var hasTotal = isFinite(total) && total > 0;
-    if (hasTotal && total > known && missing.length) {
-      var measured = missing.filter(function (item) { return item.weight > 0; });
-      var sum = measured.reduce(function (n, item) { return n + item.weight; }, 0);
-      var fallback = measured.length ? sum / measured.length : 1;
-      var weights = sum + fallback * (missing.length - measured.length);
-      missing.forEach(function (item) {
-        item.time = (total - known) * (item.weight > 0 ? item.weight : fallback) / weights;
-      });
-    }
-    return { metrics: metrics, totalSeconds: hasTotal ? total : (missing.length ? null : known) };
-  }
-
-  function stationTimes(timeline, stations) {
-    var metrics = timeline.metrics;
-    var suffix = new Array(metrics.length + 1);
-    suffix[metrics.length] = 0;
-    for (var i = metrics.length - 1; i >= 0; i -= 1) {
-      var time = metrics[i].time;
-      suffix[i] = time === null || suffix[i + 1] === null ? null : time + suffix[i + 1];
-    }
-
-    var map = {};
-    stations.forEach(function (station) {
-      var best = null;
-      (station.visits || []).forEach(function (visit) {
-        var index = visit.segmentIndex;
-        var item = metrics[index];
-        if (!item || suffix[index + 1] === null) return;
-        var remaining = suffix[index + 1];
-        if (visit.role !== 'off') {
-          if (item.time === null) return;
-          var fraction = 1;
-          if (visit.role === 'via') {
-            if (!item.length) return;
-            var projection = projectPointOnPath([station.lng, station.lat], item.path, item.cumulative);
-            var ratio = Math.max(0, Math.min(1, projection.s / item.length));
-            fraction = item.forward ? 1 - ratio : ratio;
-          }
-          remaining += fraction * item.time;
-        }
-        if (best === null || remaining < best) best = remaining;
-      });
-      if (best !== null) map[station.key] = { seconds: best, minutes: Math.round(best / 60) };
-    });
-    return { map: map, metrics: metrics, totalSeconds: timeline.totalSeconds };
-  }
-
-  function shopCommute(options, routeKeys, stationMap) {
-    var result = { inPlanSegment: false, walkMinutes: null, rideMinutes: null,
-      toBMinutes: null, commuteStationKey: '', commuteStationName: '' };
-    options.forEach(function (option) {
-      if (!routeKeys[option.stationKey]) return;
-      result.inPlanSegment = true;
-      var time = stationMap[option.stationKey];
-      if (!time) return;
-      var walk = walkMinutesForDistance(option.distance);
-      var total = walk + time.minutes;
-      if (result.toBMinutes !== null && total >= result.toBMinutes) return;
-      result.walkMinutes = walk;
-      result.rideMinutes = time.minutes;
-      result.toBMinutes = total;
-      result.commuteStationKey = option.stationKey;
-      result.commuteStationName = option.stationName;
-    });
-    result.timeMissing = result.inPlanSegment && result.toBMinutes === null;
-    return result;
-  }
-
-  // 给店铺补上步行/乘车/总时间；段外站标 null 并记录调试统计
+  // 同时估算直达步行与经站通勤，让所有店铺按相同口径排序。
   function applyShopTimes() {
     var plan = state.plans[state.selectedPlanIndex];
     var routeStations = state.stations || [];
@@ -1272,7 +1125,9 @@
 
     shops.forEach(function (shop) {
       var options = shop.stationOptions ? Object.values(shop.stationOptions) : [shop];
-      Object.assign(shop, shopCommute(options, routeKeys, estimate.map));
+      var directDistance = state.dest && travelTime.distanceMeters(
+        [shop.lng, shop.lat], [state.dest.lng, state.dest.lat]);
+      Object.assign(shop, travelTime.shopCommute(options, routeKeys, estimate.map, directDistance));
       if (shop.toBMinutes !== null) totals.push(shop.toBMinutes);
       if (!shop.inPlanSegment) externalShopKeys[shop.stationKey] = true;
     });
@@ -1846,7 +1701,7 @@
         category: classifyPoi(poi, categories),
         lng: lng,
         lat: lat,
-        distance: distanceMeters([station.lng, station.lat], [lng, lat]),
+        distance: travelTime.distanceMeters([station.lng, station.lat], [lng, lat]),
         address: poi.address || '',
         tel: normalizePoiTel(poi),
         photos: normalizePoiPhotos(poi),
@@ -2060,7 +1915,7 @@
       var best = -1;
       var bestDistance = Infinity;
       route.forEach(function (station, index) {
-        var distance = distanceMeters([station.lng, station.lat], [state.dest.lng, state.dest.lat]);
+        var distance = travelTime.distanceMeters([station.lng, station.lat], [state.dest.lng, state.dest.lat]);
         if (distance < bestDistance) {
           bestDistance = distance;
           best = index;
@@ -2223,7 +2078,11 @@
     });
   }
 
-  function renderShopRows(shop) {
+  function destinationName() {
+    return (state.dest && state.dest.name) || '目的地';
+  }
+
+  function renderShopRows(shop, checks) {
     if (!els.shopCardRows) return;
     els.shopCardRows.innerHTML = '';
     if (shop.category) appendShopRow('品类', shop.category);
@@ -2238,13 +2097,67 @@
     if (shop.stationName) {
       appendShopRow('最近站', shop.stationName + ' · ' + formatDistance(shop.distance));
     }
-    if (shop.inPlanSegment === false) {
-      appendShopRow('到 B 总时间', '不在经过段内');
-    } else if (typeof shop.toBMinutes === 'number' && isFinite(shop.toBMinutes)) {
-      appendShopRow('到 B 总时间', shopTimeText(shop));
-    } else {
-      appendShopRow('到 B 总时间', '时间估算缺失');
+    var direct = checks && checks.direct;
+    var station = checks && checks.station;
+    var directMinutes = direct ? direct.minutes : shop.directMinutes;
+    var viaMinutes = station ? station.minutes + shop.rideMinutes : shop.viaMinutes;
+    var journey = travelTime.bestJourney(directMinutes, viaMinutes);
+    appendShopRow('到' + destinationName(), journeySummary(journey, shop.commuteStationName));
+    if (directMinutes != null) {
+      appendShopRow('直接步行', walkingLegText(direct, directMinutes));
     }
+    if (viaMinutes != null) {
+      var via = '步行至' + shop.commuteStationName + '，' + walkingLegText(station, shop.walkMinutes);
+      if (shop.rideMinutes > 0) {
+        via += '，再' + (shop.walkFromStation ? '步行' : '沿所选方案') +
+          '到' + destinationName() + '约 ' + shop.rideMinutes + ' 分钟';
+      }
+      appendShopRow('经站路线', via + '，合计约 ' + viaMinutes + ' 分钟');
+    }
+    if (shop.directMinutes != null || shop.viaMinutes != null) {
+      if (!checks) appendShopRow('步行路线', '正在查询高德步行规划…');
+      else if ((!direct && shop.directMinutes != null) || (!station && shop.viaMinutes != null)) {
+        appendShopRow('步行路线', '部分路段未取得步行规划，已使用直线距离估算。');
+      }
+    }
+  }
+
+  function walkingLegText(route, estimate) {
+    if (!route) return '按直线距离估算约 ' + estimate + ' 分钟';
+    return '按高德路线约 ' + route.minutes + ' 分钟 · ' + formatDistance(route.distance);
+  }
+
+  // 同一对坐标复用在途和成功的请求，失败后重新打开详情可重试。
+  var walkingRoutes = new Map();
+  function checkWalkingRoute(from, to) {
+    if (!from || !to || ![from.lng, from.lat, to.lng, to.lat].every(Number.isFinite)) {
+      return Promise.resolve(null);
+    }
+    if (from.lng === to.lng && from.lat === to.lat) return Promise.resolve({ minutes: 0, distance: 0 });
+    var key = [from.lng, from.lat, to.lng, to.lat].join(',');
+    if (walkingRoutes.has(key)) return walkingRoutes.get(key);
+    var request = new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve(null); }, 10000);
+      try {
+        var walking = new state.AMap.Walking({});
+        walking.search([from.lng, from.lat], [to.lng, to.lat], function (status, result) {
+          clearTimeout(timer);
+          var route = status === 'complete' && result && result.routes && result.routes[0];
+          if (route && Number.isFinite(route.time) && route.time > 0 &&
+              Number.isFinite(route.distance) && route.distance >= 0) {
+            resolve({ minutes: Math.ceil(route.time / 60), distance: route.distance });
+          } else resolve(null);
+        });
+      } catch (err) {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }).then(function (route) {
+      if (!route) walkingRoutes.delete(key);
+      return route;
+    });
+    walkingRoutes.set(key, request);
+    return request;
   }
 
   function updateShopCardActions(shop) {
@@ -2272,6 +2185,13 @@
     }
     renderShopPhotos(shop);
     renderShopRows(shop);
+    var dest = state.dest;
+    var station = state.stations.find(function (item) { return item.key === shop.commuteStationKey; });
+    Promise.all([checkWalkingRoute(shop, dest), checkWalkingRoute(shop, station)]).then(function (routes) {
+      if (state.shopCardShop === shop && state.dest === dest) {
+        renderShopRows(shop, { direct: routes[0], station: routes[1] });
+      }
+    });
     updateShopCardActions(shop);
     state.debug.detailFields = {
       photos: (shop.photos || []).length,
@@ -2352,13 +2272,14 @@
     });
   }
 
+  function journeySummary(journey, stationName) {
+    if (journey.toBMinutes == null) return '时间估算缺失';
+    var mode = journey.mode === 'direct' ? '直接步行' : '经' + stationName;
+    return mode + '约 ' + journey.toBMinutes + ' 分钟';
+  }
+
   function shopTimeText(shop) {
-    if (typeof shop.toBMinutes === 'number' && isFinite(shop.toBMinutes)) {
-      return '步行至' + shop.commuteStationName + ' ' + shop.walkMinutes + ' 分 + 到 B ' + shop.rideMinutes +
-        ' 分 = ' + shop.toBMinutes + ' 分';
-    }
-    if (shop.inPlanSegment === false) return '不在经过段内';
-    return '时间估算缺失';
+    return '到' + destinationName() + ' · ' + journeySummary(shop, shop.commuteStationName);
   }
 
   function renderPoiList() {
@@ -2375,7 +2296,7 @@
     state.debug.poiCoveredStations = Object.keys(covered).length;
     if (els.poiStats) {
       els.poiStats.textContent = '共 ' + shops.length + ' 家店，覆盖 ' +
-        Object.keys(covered).length + ' 个站 · 按到 B 总时间排序';
+        Object.keys(covered).length + ' 个站 · 按到' + destinationName() + '的预计时间排序';
     }
     if (!els.poiList) return;
     if (!shops.length) {
@@ -3666,6 +3587,7 @@
       version: '2.0',
       plugins: [
         'AMap.Transfer',
+        'AMap.Walking',
         'AMap.AutoComplete',
         'AMap.PlaceSearch',
         'AMap.LineSearch',
@@ -3700,9 +3622,9 @@
     locateStationIndex: locateStationIndex,
     segmentSliceStations: segmentSliceStations,
     segmentArcSliceStations: segmentArcSliceStations,
-    distanceMeters: distanceMeters,
-    pathCumulative: pathCumulative,
-    projectPointOnPath: projectPointOnPath,
+    distanceMeters: travelTime.distanceMeters,
+    pathCumulative: travelTime.pathCumulative,
+    projectPointOnPath: travelTime.projectPointOnPath,
     stationKind: stationKind,
     focusStation: focusStation,
     openStationInfo: openStationInfo,
@@ -3725,7 +3647,7 @@
     poiTypeCodes: poiTypeCodes,
     mergePoiShops: mergePoiShops,
     extractPois: extractPois,
-    walkMinutesForDistance: walkMinutesForDistance,
+    walkMinutesForDistance: travelTime.walkMinutesForDistance,
     buildSegmentTimeline: buildSegmentTimeline,
     computeStationToB: computeStationToB,
     applyShopTimes: applyShopTimes,
