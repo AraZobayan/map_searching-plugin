@@ -54,6 +54,7 @@
     poiRadius: 800,       // 直线半径（米）
     poiStations: [],      // 整条线的全部站点（POI 阶段）
     poiQueried: {},       // 已查过的站点 key
+    poiFailures: new Map(), // 当前筛选下仍待重试的站点
     poiShops: {},         // 去重后的店：id → shop
     poiCache: {},         // 城市|站点|品类|半径 → 结果
     poiKeyStations: [],   // 本次自动查询的关键站
@@ -2333,20 +2334,24 @@
     renderPoiList();
   }
 
-  function showPoiNotice(text) {
+  function showPoiNotice(text, retryCount) {
     if (!els.poiNotice) return;
+    els.poiNoticeText.textContent = text;
+    els.poiRetry.hidden = !retryCount;
+    if (retryCount) els.poiRetry.textContent = '重试失败站点（' + retryCount + '）';
     els.poiNotice.hidden = false;
-    els.poiNotice.textContent = text;
   }
 
   function clearPoiNotice() {
     if (!els.poiNotice) return;
     els.poiNotice.hidden = true;
-    els.poiNotice.textContent = '';
+    els.poiNoticeText.textContent = '';
+    els.poiRetry.hidden = true;
   }
 
   // 品类/半径变了：保留整条线叠加，清掉旧店铺结果与已查标记，等用户重新查询
   function resetPoiResults() {
+    state.poiFailures.clear();
     clearPoiNotice();
     if (state.poiLoading) setStatus('');
     closeShopCard();
@@ -2372,6 +2377,7 @@
   }
 
   function resetPoiState() {
+    state.poiFailures.clear();
     clearPoiNotice();
     removeOverlayList(state.poiOverlays);
     state.poiOverlays = [];
@@ -2428,13 +2434,17 @@
     renderPoiPanel();
     setStatus('正在查询 ' + stations.length + ' 个站点的周边…');
 
-    var failedStations = [];
     var chain = Promise.resolve();
     stations.forEach(function (station) {
       chain = chain.then(function () {
         if (token !== state.poiQueryToken) return null;
-        return ensurePoiForStation(station, categories, radius, city).then(function () {
-          if (!state.poiQueried[poiStationKey(station)]) failedStations.push(station.name);
+        return ensurePoiForStation(station, categories, radius, city).catch(function (err) {
+          return { status: 'error', info: messageOf(err) };
+        }).then(function (result) {
+          if (token !== state.poiQueryToken) return;
+          var key = poiStationKey(station);
+          if (state.poiQueried[key]) state.poiFailures.delete(key);
+          else state.poiFailures.set(key, { station: station, reason: result.info || result.status });
         });
       });
     });
@@ -2446,9 +2456,12 @@
       renderPoiPanel();
       renderStationList();
       fitOverlays('poi-shops');
-      if (failedStations.length) {
-        showPoiNotice(failedStations.join('、') + ' 查询失败，可点「加载此站」重试。');
-        setStatus('已取得 ' + state.debug.poiShopCount + ' 家店，' + failedStations.length + ' 个站查询失败。');
+      var failures = Array.from(state.poiFailures.values());
+      if (failures.length) {
+        var names = failures.map(function (failure) { return failure.station.name; });
+        var reasons = new Set(failures.map(function (failure) { return failure.reason; }));
+        showPoiNotice(names.join('、') + ' 查询失败（' + Array.from(reasons).join('、') + '）。', failures.length);
+        setStatus('已取得 ' + state.debug.poiShopCount + ' 家店，' + failures.length + ' 个站查询失败。');
       } else {
         setStatus('周边查询完成：共 ' + state.debug.poiShopCount + ' 家店。');
       }
@@ -3382,6 +3395,12 @@
     if (els.poiQueryBtn) {
       els.poiQueryBtn.addEventListener('click', runPoiForKeys);
     }
+    if (els.poiRetry) {
+      els.poiRetry.addEventListener('click', function () {
+        var stations = Array.from(state.poiFailures.values(), function (failure) { return failure.station; });
+        if (stations.length) runPoiQueryForStations(stations);
+      });
+    }
     if (els.poiOpenBtn) {
       els.poiOpenBtn.addEventListener('click', function () {
         state.poiDrawerOpen = !state.poiDrawerOpen;
@@ -3543,6 +3562,8 @@
       poiRadius: $('poi-radius'),
       poiQueryBtn: $('poi-query-btn'),
       poiNotice: $('poi-notice'),
+      poiNoticeText: $('poi-notice-text'),
+      poiRetry: $('poi-retry'),
       poiList: $('poi-list'),
       shopCard: $('shop-card'),
       shopCardSheet: $('shop-card-sheet'),

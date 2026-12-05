@@ -246,6 +246,8 @@
     font-size: 12px;
   }
   #poi-notice[hidden] { display: none; }
+  #poi-retry { margin-top: 6px; }
+  #poi-retry:not([hidden]) { display: block; }
   .poi-list { margin: 0; padding: 0; list-style: none; }
   .poi-list li { border-top: 1px solid #f3f4f6; }
   .poi-item {
@@ -532,7 +534,10 @@
           </label>
           <button type="button" id="poi-query-btn">查询周边</button>
         </div>
-        <p id="poi-notice" role="alert" hidden></p>
+        <div id="poi-notice" hidden>
+          <span id="poi-notice-text" role="alert"></span>
+          <button type="button" id="poi-retry" class="station-load" hidden>重试失败站点</button>
+        </div>
         <ul class="poi-list" id="poi-list"></ul>
       </section>
       <p class="legend">

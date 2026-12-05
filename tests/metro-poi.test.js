@@ -160,6 +160,53 @@ test('段外店铺可直接步行，同坐标耗时为零', () => {
   assert.equal(shop.mode, 'direct');
 });
 
+test('提示旁的按钮只重试失败站，部分成功后缩小重试范围', async () => {
+  const els = {};
+  for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
+    'poi-notice', 'poi-notice-text', 'poi-retry']) {
+    els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; } };
+  }
+  const { app } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
+  const s = app.state;
+  const names = ['文海南路', '文泽路', '高沙路', '火车东站', '成功站'];
+  const stations = names.map((name, i) => stop(name, 120 + i * 0.01));
+  const calls = [];
+  let failures = names.slice(0, 4);
+  s.AMap.PlaceSearch = class {
+    searchNearBy(keyword, center, radius, callback) {
+      const station = stations.find(station => station.lng === center.lng);
+      calls.push(station.name);
+      if (failures.includes(station.name)) callback('error', 'NETWORK_ERROR');
+      else callback('complete', { poiList: { pois: [{ id: station.id, location: center }] } });
+    }
+  };
+  s.selectedPlanIndex = 0;
+  s.poiActive = true;
+  s.poiStations = stations;
+  app.runPoiQueryForStations(stations);
+  await new Promise(resolve => setImmediate(resolve));
+  const button = els['poi-retry'];
+  assert.equal(els['poi-notice'].hidden, false);
+  assert.equal(button.hidden, false);
+  assert.equal(button.textContent, '重试失败站点（4）');
+  assert.match(els['poi-notice-text'].textContent, /文海南路、文泽路、高沙路、火车东站.*NETWORK_ERROR/);
+  calls.length = 0;
+  failures = ['高沙路'];
+  button.click();
+  button.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, names.slice(0, 4));
+  assert.equal(button.textContent, '重试失败站点（1）');
+  calls.length = 0;
+  failures = [];
+  button.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['高沙路']);
+  assert.equal(button.hidden, true);
+  assert.equal(els['poi-notice'].hidden, true);
+  assert.equal(Object.keys(s.poiShops).length, 5);
+});
+
 test('列表按两种走法的较短时间排序，打开详情才核对高德步行路线', async () => {
   function element() {
     return { children: [], addEventListener() {}, classList: { add() {} },
