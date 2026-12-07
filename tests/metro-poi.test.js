@@ -153,7 +153,7 @@ test('同店保留最近站和最快通勤站，加载顺序不影响总时间',
   s.stations = app.buildStations([plan], {});
   const hits = [[a, 200], [b, 300], [end, 100]];
   for (const order of [hits, hits.slice().reverse()]) {
-    s.poiShops = {};
+    app.resetPoiResults();
     for (const [station, distance] of order) app.mergePoiShops([{ id: 'hotel', distance }], station);
     const [shop] = app.applyShopTimes();
     assert.equal(shop.stationName, end.name);
