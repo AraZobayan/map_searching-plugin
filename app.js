@@ -55,7 +55,8 @@
     poiStations: [],      // 整条线的全部站点（POI 阶段）
     poiQueried: {},       // 已查过的站点 key
     poiFailures: new Map(), // 当前筛选下仍待重试的站点
-    poiShops: {},         // 去重后的店：id → shop
+    poiShops: Object.create(null), // 地图和列表共用的店铺记录
+    poiAliases: new Map(), // 原始编号、同名同址索引 → 展示用 id
     poiCache: {},         // 城市|站点|品类|半径 → 结果
     poiKeyStations: [],   // 本次自动查询的关键站
     poiOverlays: [],      // 店铺 marker
@@ -1694,16 +1695,19 @@
       var lng = ll.getLng();
       var lat = ll.getLat();
       var biz = poiBizExt(poi);
+      var name = normalizePoiText(poi.name);
+      var address = normalizePoiText(poi.address);
       list.push({
-        id: poi.id || (poi.name + '@' + lng.toFixed(6) + ',' + lat.toFixed(6)),
-        name: poi.name || '未命名地点',
+        id: normalizePoiText(poi.id) || JSON.stringify([name, address, lng.toFixed(6), lat.toFixed(6)]),
+        name: name || '未命名地点',
         type: poi.type || '',
         typecode: poi.typecode || '',
         category: classifyPoi(poi, categories),
         lng: lng,
         lat: lat,
         distance: travelTime.distanceMeters([station.lng, station.lat], [lng, lat]),
-        address: poi.address || '',
+        address: address,
+        adcode: normalizePoiText(poi.adcode),
         tel: normalizePoiTel(poi),
         photos: normalizePoiPhotos(poi),
         rating: normalizePoiText(biz.rating || poi.rating),
@@ -1795,35 +1799,65 @@
     });
   }
 
+  function poiAddressKey(poi) {
+    function normalized(text) {
+      return (text || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+    }
+    var name = normalized(poi.name);
+    var address = normalized(poi.address);
+    if (!name || name === '未命名地点' || !address) return '';
+    return JSON.stringify([poi.adcode || '', name, address]);
+  }
+
+  function addShopStation(shop, option, source) {
+    var distance = option.distance;
+    if (source.lng !== shop.lng || source.lat !== shop.lat) {
+      distance = travelTime.distanceMeters([option.lng, option.lat], [shop.lng, shop.lat]);
+    }
+    shop.stationOptions[option.stationKey] = Object.assign({}, option, { distance: distance });
+    var nearest = Object.values(shop.stationOptions).reduce(function (a, b) {
+      return a.distance <= b.distance ? a : b;
+    });
+    shop.distance = nearest.distance;
+    shop.stationName = nearest.stationName;
+    shop.stationKey = nearest.stationKey;
+  }
+
+  function fillShopDetails(shop, source) {
+    ['address', 'tel', 'photos', 'rating', 'cost', 'openTime', 'cityName'].forEach(function (field) {
+      if ((!shop[field] || shop[field].length === 0) && source[field]) shop[field] = source[field];
+    });
+  }
+
   function mergePoiShops(pois, station) {
     (pois || []).forEach(function (poi) {
-      var candidate = {
-        id: poi.id,
-        name: poi.name,
-        category: poi.category,
-        lng: poi.lng,
-        lat: poi.lat,
-        distance: poi.distance,
-        address: poi.address || '',
-        tel: poi.tel || '',
-        photos: poi.photos || [],
-        rating: poi.rating || '',
-        cost: poi.cost || '',
-        openTime: poi.openTime || '',
-        cityName: poi.cityName || '',
-        rawKeys: poi.rawKeys || [],
-        bizKeys: poi.bizKeys || [],
-        stationName: station.name,
-        stationKey: poiStationKey(station),
-      };
-      var existing = state.poiShops[candidate.id];
-      var options = existing ? existing.stationOptions : {};
-      options[candidate.stationKey] = { stationKey: candidate.stationKey,
-        stationName: station.name, distance: poi.distance };
-      candidate.stationOptions = options;
-      if (!existing || candidate.distance < existing.distance) {
-        state.poiShops[candidate.id] = candidate;
+      var idKey = 'id:' + poi.id;
+      var addressKey = poiAddressKey(poi);
+      var byId = state.poiShops[state.poiAliases.get(idKey)];
+      var byAddress = addressKey && state.poiShops[state.poiAliases.get(addressKey)];
+      var shop = byId || byAddress;
+      if (!shop) {
+        shop = Object.assign({}, poi, { stationOptions: {}, firstSeen: state.poiAliases.size });
+        state.poiShops[shop.id] = shop;
       }
+      // 先收到两条信息不全的记录，后续一条结果可能同时匹配两者。
+      if (byId && byAddress && byId !== byAddress) {
+        shop = byId.firstSeen < byAddress.firstSeen ? byId : byAddress;
+        var duplicate = shop === byId ? byAddress : byId;
+        Object.values(duplicate.stationOptions).forEach(function (option) {
+          addShopStation(shop, option, duplicate);
+        });
+        fillShopDetails(shop, duplicate);
+        state.poiAliases.forEach(function (id, key) {
+          if (id === duplicate.id) state.poiAliases.set(key, shop.id);
+        });
+        delete state.poiShops[duplicate.id];
+      }
+      state.poiAliases.set(idKey, shop.id);
+      if (addressKey) state.poiAliases.set(addressKey, shop.id);
+      fillShopDetails(shop, poi);
+      addShopStation(shop, { stationKey: poiStationKey(station), stationName: station.name,
+        lng: station.lng, lat: station.lat, distance: poi.distance }, poi);
     });
   }
 
@@ -2172,8 +2206,23 @@
     }
   }
 
+  // 地图 SDK 在 touchend 时就可能打开弹层，随后的浏览器 click 会落到新按钮上。
+  // 只接收从当前弹层内开始的指针点击；键盘/辅助技术的激活无需指针按下。
+  var pressedShopPanel = null;
+  function bindShopPanelInput(panel) {
+    if (!panel) return;
+    panel.addEventListener('pointerdown', function () { pressedShopPanel = panel; }, true);
+    panel.addEventListener('click', function (event) {
+      if (event.detail > 0 && pressedShopPanel !== panel) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
   function openShopCard(shop) {
     if (!shop || !els.shopCard) return;
+    pressedShopPanel = null;
     if (shop.id && state.poiShops[shop.id]) applyShopTimes();
     state.shopCardShop = shop;
     els.shopCard.hidden = false;
@@ -2207,6 +2256,7 @@
   }
 
   function closeShopCard() {
+    if (els.shopPicker && els.shopPicker.open) els.shopPicker.close();
     if (els.shopCard) els.shopCard.hidden = true;
     state.shopCardShop = null;
   }
@@ -2247,6 +2297,70 @@
     }
   }
 
+  // 高德会把重叠热区的点击派给上层 Marker。按屏幕上的方块中心选店，
+  // 让点在旁边方块上的用户打开对应店铺，同时保留单个方块周围的触摸空间。
+  function shopsAtMarkerClick(event, markerShopId) {
+    var shop = state.poiShops[markerShopId];
+    if (!shop) return [];
+    if (!event) return [shop];
+    var container = state.map.getContainer();
+    var nativeEvent = event.originEvent || event.originalEvent || event;
+    var pointer = (nativeEvent.changedTouches && nativeEvent.changedTouches[0]) || nativeEvent;
+    var x = pointer.clientX;
+    var y = pointer.clientY;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      if (!event.pixel) return [shop];
+      var bounds = container.getBoundingClientRect();
+      x = bounds.left + (event.pixel.getX ? event.pixel.getX() : event.pixel.x);
+      y = bounds.top + (event.pixel.getY ? event.pixel.getY() : event.pixel.y);
+    }
+    var nearest = Infinity;
+    var visibleHits = new Set();
+    container.querySelectorAll('.shop-mk[data-shop-id]').forEach(function (node) {
+      var rect = node.getBoundingClientRect();
+      if (!rect.width || !rect.height || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return;
+      var candidate = state.poiShops[node.dataset.shopId];
+      if (!candidate) return;
+      var dot = node.querySelector('.shop-dot').getBoundingClientRect();
+      if (x >= dot.left && x <= dot.right && y >= dot.top && y <= dot.bottom) visibleHits.add(candidate);
+      var distance = Math.hypot(x - (dot.left + dot.width / 2), y - (dot.top + dot.height / 2));
+      if (distance < nearest || (distance === nearest && candidate.id === markerShopId)) {
+        nearest = distance;
+        shop = candidate;
+      }
+    });
+    return visibleHits.size ? Array.from(visibleHits) : [shop];
+  }
+
+  function selectShopAtMarker(event, id) {
+    var shops = shopsAtMarkerClick(event, id);
+    if (shops.length < 2) {
+      if (shops.length) openShopCard(shops[0]);
+      return;
+    }
+    var options = els.shopPicker.querySelector('.shop-picker-options');
+    options.replaceChildren();
+    shops.forEach(function (shop) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.shopId = shop.id;
+      button.textContent = shop.name;
+      if (shop.address) {
+        var address = document.createElement('small');
+        address.textContent = shop.address;
+        button.appendChild(address);
+      }
+      button.addEventListener('click', function () {
+        els.shopPicker.close();
+        var current = state.poiShops[shop.id];
+        if (current) openShopCard(current);
+      });
+      options.appendChild(button);
+    });
+    pressedShopPanel = null;
+    els.shopPicker.showModal();
+  }
+
   function renderPoiMarkers() {
     removeOverlayList(state.poiOverlays);
     state.poiOverlays = [];
@@ -2256,13 +2370,14 @@
       try {
         var marker = new state.AMap.Marker({
           position: [shop.lng, shop.lat],
-          content: '<div class="shop-mk shop-' + categoryClass + '"><span class="shop-dot"></span></div>',
+          content: '<div class="shop-mk shop-' + categoryClass + '" data-shop-id="' +
+            escapeHtml(id) + '"><span class="shop-dot"></span></div>',
           anchor: 'center',
           zIndex: 240,
           title: shop.name,
         });
-        marker.on('click', function () {
-          openShopCard(shop);
+        marker.on('click', function (event) {
+          selectShopAtMarker(event, id);
         });
         state.map.add(marker);
         state.overlays.push(marker);
@@ -2358,7 +2473,8 @@
     removeOverlayList(state.poiOverlays);
     state.poiOverlays = [];
     state.poiQueried = {};
-    state.poiShops = {};
+    state.poiShops = Object.create(null);
+    state.poiAliases.clear();
     state.poiKeyStations = [];
     state.poiLoading = false;
     state.poiQueryToken += 1;
@@ -2390,7 +2506,8 @@
     state.shopCardCopyText = '';
     state.poiStations = [];
     state.poiQueried = {};
-    state.poiShops = {};
+    state.poiShops = Object.create(null);
+    state.poiAliases.clear();
     state.poiKeyStations = [];
     state.poiQueryToken += 1;
     if (state.debug) {
@@ -3350,6 +3467,8 @@
   }
 
   function bindEvents() {
+    bindShopPanelInput(els.shopPicker);
+    bindShopPanelInput(els.shopCard);
     els.searchBtn.addEventListener('click', doSearch);
     [els.originInput, els.destInput].forEach(function (input) {
       input.addEventListener('keydown', function (event) {
@@ -3566,6 +3685,7 @@
       poiRetry: $('poi-retry'),
       poiList: $('poi-list'),
       shopCard: $('shop-card'),
+      shopPicker: $('shop-picker'),
       shopCardSheet: $('shop-card-sheet'),
       shopCardName: $('shop-card-name'),
       shopCardSub: $('shop-card-sub'),

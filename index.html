@@ -315,9 +315,15 @@
   }
   .shop-card-head { display: flex; align-items: flex-start; gap: 12px; }
   .shop-card-titles { flex: 1 1 auto; min-width: 0; }
-  #shop-card-name { margin: 0; font-size: 17px; line-height: 1.35; }
+  #shop-card-name, #shop-picker-title { margin: 0; font-size: 17px; line-height: 1.35; }
+  #shop-picker { width: min(400px, calc(100% - 24px)); max-height: 65dvh; padding: 16px; border: 0; border-radius: 12px; }
+  #shop-picker::backdrop { background: rgba(17, 24, 39, .45); }
+  #shop-picker .shop-card-head { align-items: center; justify-content: space-between; }
+  .shop-picker-options { margin-top: 8px; }
+  .shop-picker-options button { display: block; width: 100%; min-height: 44px; padding: 10px 2px; border: 0; border-top: 1px solid #e5e7eb; background: #fff; text-align: left; font: inherit; }
+  .shop-picker-options small { display: block; color: #6b7280; }
   #shop-card-sub { margin: 4px 0 0; color: #6b7280; font-size: 13px; }
-  #shop-card-close {
+  #shop-card-close, #shop-picker .shop-card-head button {
     flex: 0 0 auto;
     min-width: 44px;
     min-height: 44px;
@@ -574,6 +580,13 @@
     </div>
   </div>
 
+  <dialog id="shop-picker" aria-labelledby="shop-picker-title">
+    <div class="shop-card-head">
+      <h2 id="shop-picker-title">选择此处的店铺</h2>
+      <form method="dialog"><button type="submit">关闭</button></form>
+    </div>
+    <div class="shop-picker-options"></div>
+  </dialog>
   <div id="shop-card" class="shop-card" hidden>
     <div class="shop-card-backdrop" id="shop-card-backdrop"></div>
     <section class="shop-card-sheet" id="shop-card-sheet" role="dialog" aria-modal="true" aria-labelledby="shop-card-name">

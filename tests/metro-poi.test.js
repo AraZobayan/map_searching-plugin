@@ -47,6 +47,66 @@ const b = stop('B', 120.02);
 const c = stop('C', 120.02, 30.001);
 const end = stop('D', 120, 30.001);
 
+test('同店异号或无编号且坐标偏移时，缓存重放和重绘后仅保留一个标记', async () => {
+  const { app, requests } = loadApp();
+  const markers = new Set();
+  app.state.AMap.Marker = class { constructor(options) { this.options = options; } on() {} };
+  app.state.map = { add(marker) { markers.add(marker); }, remove(list) { list.forEach(m => markers.delete(m)); } };
+  const hotel = { name: '江畔酒店（会展店）', address: '展览路８号', location: [120.001, 30], id: 'first' };
+  async function load(station, raw) {
+    const pending = app.ensurePoiForStation(station, ['酒店'], 800, '杭州市');
+    requests.shift()('complete', { poiList: { pois: [raw] } });
+    await pending;
+  }
+  await load(a, hotel);
+  app.renderPoiMarkers();
+  await load(b, { ...hotel, id: 'second', name: '江畔酒店(会展店)', address: '展览路8号', location: [120.019, 30] });
+  await load(c, { ...hotel, id: '', location: [120.018, 30] });
+  await app.ensurePoiForStation(b, ['酒店'], 800, '杭州市');
+  app.renderPoiMarkers();
+  assert.equal(markers.size, 1);
+  const [shop] = Object.values(app.state.poiShops);
+  assert.equal(Object.keys(app.state.poiShops).length, 1);
+  assert.equal(shop.lng, hotel.location[0]);
+  assert.equal(shop.stationKey, a.key);
+  assert.equal(shop.stationOptions[b.key].distance, app.distanceMeters([b.lng, b.lat], hotel.location));
+  assert.equal(Object.keys(shop.stationOptions).length, 3);
+  assert.deepEqual(Array.from([...markers][0].options.position), hotel.location);
+});
+
+test('同址不同名、同名不同门牌及没有地址的不同编号各自保留', () => {
+  const { app } = loadApp();
+  const rows = [
+    ['江畔酒店', '展览路8号'], ['江畔餐厅', '展览路8号'], ['江畔酒店', '展览路18号'],
+    ['江畔酒店', ''], ['江畔酒店', ''],
+  ].map(([name, address], i) => ({ id: String(i), name, address, location: [120, 30] }));
+  app.mergePoiShops(app.extractPois({ poiList: { pois: rows } }, a, ['酒店', '美食']), a);
+  assert.equal(Object.keys(app.state.poiShops).length, 5);
+});
+
+test('后续结果补全地址后合并两个已显示的记录，保留首个位置、详情和全部站点', () => {
+  const { app } = loadApp();
+  const name = '江畔酒店';
+  const address = '展览路8号';
+  function hit(station, fields) {
+    const row = { name, location: [station.lng, station.lat], ...fields };
+    app.mergePoiShops(app.extractPois({ poiList: { pois: [row] } }, station, ['酒店']), station);
+  }
+  hit(a, { id: [], address });
+  hit(b, { id: 'second', tel: '12345' });
+  assert.equal(Object.keys(app.state.poiShops).length, 2);
+  hit(c, { id: 'second', address });
+  hit(end, { id: 'second' });
+  const shops = Object.values(app.state.poiShops);
+  assert.equal(shops.length, 1);
+  assert.equal(shops[0].lng, a.lng);
+  assert.equal(shops[0].tel, '12345');
+  assert.equal(Object.keys(shops[0].stationOptions).length, 4);
+  app.resetPoiResults();
+  hit(b, { id: 'second', address });
+  assert.equal(Object.values(app.state.poiShops)[0].lng, b.lng);
+});
+
 test('折返经过首站附近，首站仍须走完原方案', () => {
   const { app } = loadApp();
   const plan = { segments: [ride(a, b, 600), ride(b, c, 600), ride(c, end, 600)] };
