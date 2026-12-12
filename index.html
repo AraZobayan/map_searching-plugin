@@ -145,9 +145,43 @@
   .lg-fallback i { background: #dc2626; border-radius: 2px; }
   .legend [hidden] { display: none; }
 
+  #route-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0 4px;
+    margin-bottom: 8px;
+    color: #64748b;
+    font-size: 13px;
+  }
+  #route-legend[hidden] { display: none; }
+  #route-legend button, .route-only {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 0 8px;
+    background: #fff;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: #1f2937;
+    font: inherit;
+  }
+  #route-legend button {
+    min-height: 44px;
+    cursor: pointer;
+    border-color: #e5e7eb;
+  }
+  #route-legend button[aria-pressed="true"] {
+    background: #eff6ff;
+    border-color: #2563eb;
+    color: #1d4ed8;
+  }
+  #route-legend i { flex: 0 0 22px; border-top-width: 4px; }
+  #route-legend button span { overflow-wrap: anywhere; }
+
   .plan { padding: 8px 0; border-top: 1px solid #f3f4f6; font-size: 13px; }
   .plan-title { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 600; }
-  .plan-color { flex: 0 0 auto; width: 12px; height: 12px; border-radius: 3px; }
   .plan-meta { display: block; margin: 2px 0 0; color: #4b5563; font-size: 12px; }
   /* 方案选择器：多方案时每条都可点，选中态高亮 */
   .plan-item {
@@ -516,6 +550,7 @@
       <button id="fit-btn" type="button">回到路线</button>
       <button id="result-toggle" type="button" aria-expanded="true">收起</button>
     </div>
+    <div id="route-legend" role="group" aria-label="分段查看路线" hidden></div>
     <div id="result-body">
       <section id="poi-panel" hidden>
         <div class="poi-head">

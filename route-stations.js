@@ -236,14 +236,18 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     return points;
   }
 
-  // 一个方案要画的折线：2.0 真实结构直接用 segment.transit.path
-  function planPaths(plan) {
-    var paths = [];
+  // 保留折线对应的原始路段，缺少路径的段不会让后续图例错位。
+  function planLegs(plan) {
+    var legs = [];
     planSegments(plan).forEach(function (segment) {
       var path = segmentPathPoints(segment);
-      if (path.length > 1) paths.push(path);
+      if (path.length > 1) legs.push({ segment: segment, points: path });
     });
-    return paths;
+    return legs;
+  }
+
+  function planPaths(plan) {
+    return planLegs(plan).map(function (leg) { return leg.points; });
   }
 
   // 按站点在路线折线上的投影位置排序（沿线找店需要按顺序看站）
@@ -607,6 +611,7 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     collectPlanLineNames: collectPlanLineNames,
     normalizePath: normalizePath,
     planStopsPath: planStopsPath,
+    planLegs: planLegs,
     planPaths: planPaths,
     sortStationsByRoute: sortStationsByRoute,
     locateStationIndex: locateStationIndex,

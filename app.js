@@ -18,8 +18,9 @@
   var toArrayLike = routeParser.toArrayLike;
   var poiStore = window.createMetroPoiStore(poiStationKey, travelTime.distanceMeters);
 
-  // 多方案路线配色（方案 1 最醒目）
-  var ROUTE_COLORS = ['#2563eb', '#ea580c', '#059669', '#7c3aed', '#0891b2'];
+  // 按行程顺序配色，同一方案内的两段步行也要能区分。
+  var ROUTE_COLORS = ['#2563eb', '#ea580c', '#059669', '#7c3aed', '#be185d', '#0891b2',
+    '#a16207', '#4338ca', '#4d7c0f', '#b91c1c', '#0f766e', '#9333ea'];
   // setFitView 的留白：上、右、下、左
   var FIT_PADDING = [40, 60, 40, 40];
   var ROLE_LABEL = { transfer: '换乘站', stop: '上下车站', via: '途经站' };
@@ -34,6 +35,8 @@
     tips: { origin: null, dest: null }, // 用户从下拉列表选中的 tip
     infoWindow: null,
     overlays: [],         // 本次查询画上去的所有覆盖物，便于一次清空
+    routeLegs: [],        // 按图例顺序保存选中方案的折线
+    focusedLeg: -1,       // -1 显示全程，途经站补齐后重绘时保留选择
     stations: [],         // 当前选中方案经过的站点
     plans: [],            // 高德返回的全部方案
     origin: null,         // 本次查询起点（用于重画）
@@ -798,6 +801,11 @@
   function clearOverlays() {
     if (state.map && state.overlays.length) state.map.remove(state.overlays);
     state.overlays = [];
+    state.routeLegs = [];
+    if (els.routeLegend) {
+      els.routeLegend.hidden = true;
+      els.routeLegend.innerHTML = '';
+    }
     if (state.infoWindow) {
       try {
         state.infoWindow.close();
@@ -866,27 +874,57 @@
     hideResult();
   }
 
+  function focusRouteLeg(index) {
+    state.focusedLeg = index;
+    state.routeLegs.forEach(function (leg, i) {
+      if (index < 0 || i === index) leg.polyline.show();
+      else leg.polyline.hide();
+    });
+    state.poiLineOverlays.forEach(function (overlay) {
+      if (!(overlay instanceof state.AMap.Polyline)) return;
+      if (index < 0) overlay.show();
+      else overlay.hide();
+    });
+    if (!els.routeLegend) return;
+    els.routeLegend.querySelectorAll('button').forEach(function (button) {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.leg) === index));
+    });
+  }
+
+  function renderRouteLegend() {
+    if (!els.routeLegend || !state.routeLegs.length) return;
+    var all = state.routeLegs.length > 1
+      ? '<button type="button" data-leg="-1" aria-pressed="true">全程</button>' : '';
+    els.routeLegend.innerHTML = all + state.routeLegs.map(function (leg, index) {
+      var label = escapeHtml(leg.label);
+      var sample = '<i aria-hidden="true" style="border-color:' + leg.color +
+        ';border-top-style:' + (leg.walking ? 'dashed' : 'solid') + '"></i>';
+      var content = sample + '<span>' + label + '</span>';
+      if (!all) return '<span class="route-only">' + content + '</span>';
+      return '<button type="button" data-leg="' + index + '" aria-pressed="false" ' +
+        'aria-label="第' + (index + 1) + '段，' + label + '">' + content + '</button>';
+    }).join('<span aria-hidden="true">→</span>');
+    els.routeLegend.hidden = false;
+    if (state.focusedLeg >= 0) focusRouteLeg(state.routeLegs[state.focusedLeg] ? state.focusedLeg : -1);
+  }
+
   function drawRoutes(plans, origin, dest) {
     var AMap = state.AMap;
     state.debug.planPathCounts = [];
     plans.forEach(function (plan, planIndex) {
-      var color = ROUTE_COLORS[planIndex % ROUTE_COLORS.length];
       var isFirst = planIndex === 0;
-      var paths = [];
+      var items = [];
       try {
-        paths = routeParser.planPaths(plan);
+        items = routeParser.planLegs(plan);
       } catch (err) {
         state.debug.drawErrors.push('方案 ' + (planIndex + 1) + ' 取折线失败：' + messageOf(err));
       }
-      var items = paths.map(function (path) {
-        return { points: path, dashed: false };
-      });
 
       if (!items.length) {
         // 整条方案一段 path 都没有：用跨段串联的站点坐标兜底
         var stopsPath = routeParser.planStopsPath(plan);
         if (stopsPath.length > 1) {
-          items.push({ points: stopsPath, dashed: false });
+          items.push({ points: stopsPath });
           state.debug.usedStopsFallback = true;
         }
       }
@@ -894,7 +932,7 @@
         // 最后兜底：起终点直线，必须画成虚线并标注「非真实路线」
         items.push({
           points: [[origin.lng, origin.lat], [dest.lng, dest.lat]],
-          dashed: true,
+          straightFallback: true,
         });
         state.debug.usedStraightFallback = true;
         state.debug.failureReason = '方案 ' + (planIndex + 1) +
@@ -902,25 +940,31 @@
       }
       state.debug.planPathCounts.push(items.length);
 
-      items.forEach(function (item) {
+      items.forEach(function (item, index) {
         try {
-          var dashed = item.dashed;
+          var fallback = item.straightFallback;
+          var walking = routeParser.segmentMode(item.segment) === 'WALK';
+          var color = ROUTE_COLORS[index % ROUTE_COLORS.length];
           var polyline = new AMap.Polyline({
             path: item.points,
-            strokeColor: dashed ? '#dc2626' : color,
-            strokeWeight: dashed ? 4 : (isFirst ? 7 : 4),
-            strokeOpacity: dashed ? 0.9 : (isFirst ? 0.95 : 0.55),
-            strokeStyle: dashed ? 'dashed' : 'solid',
-            strokeDasharray: dashed ? [10, 8] : undefined,
-            isOutline: !dashed && isFirst,
+            strokeColor: fallback ? '#dc2626' : color,
+            strokeWeight: fallback ? 4 : (walking ? 5 : 7),
+            strokeOpacity: isFirst ? 0.95 : 0.55,
+            strokeStyle: fallback || walking ? 'dashed' : 'solid',
+            strokeDasharray: fallback || walking ? [10, 8] : undefined,
+            isOutline: !fallback && !walking && isFirst,
             outlineColor: '#ffffff',
             borderWeight: 2,
             lineJoin: 'round',
             lineCap: 'round',
-            zIndex: dashed ? 80 : (isFirst ? 70 : 60),
+            zIndex: fallback || walking ? 80 : (isFirst ? 70 : 60),
           });
           state.map.add(polyline);
           state.overlays.push(polyline);
+          if (isFirst && item.segment) {
+            var label = walking ? '步行' : routeParser.segmentLineName(item.segment) || '乘车';
+            state.routeLegs.push({ polyline: polyline, label: label, walking: walking, color: color });
+          }
           state.debug.polylineCount += 1;
           item.points.forEach(function (point) { state.routePoints.push(point); });
         } catch (err) {
@@ -928,6 +972,7 @@
         }
       });
     });
+    renderRouteLegend();
   }
 
   function endpointMarker(place, kind, text) {
@@ -1355,10 +1400,11 @@
       var stations = toArrayLike(info && info.stations).map(routeParser.normalizeStop).filter(Boolean);
       if (stations.length > 1) {
         var path = stations.map(function (station) { return [station.lng, station.lat]; });
+        var leg = state.routeLegs.find(function (item) { return !item.walking && item.label === lineName; });
         try {
           var polyline = new state.AMap.Polyline({
             path: path,
-            strokeColor: ROUTE_COLORS[lineIndex % ROUTE_COLORS.length],
+            strokeColor: leg ? leg.color : ROUTE_COLORS[lineIndex % ROUTE_COLORS.length],
             strokeWeight: 4,
             strokeOpacity: 0.45,
             lineJoin: 'round',
@@ -1368,6 +1414,7 @@
           state.map.add(polyline);
           state.overlays.push(polyline);
           state.poiLineOverlays.push(polyline);
+          if (state.focusedLeg >= 0) polyline.hide();
           path.forEach(function (point) { state.routePoints.push(point); });
         } catch (err) {
           state.debug.drawErrors.push('画整条线失败：' + messageOf(err));
@@ -2460,10 +2507,9 @@
     els.planList.innerHTML = state.plans.map(function (plan, index) {
       var selected = index === state.selectedPlanIndex;
       var meta = planMetaParts(plan);
-      var color = ROUTE_COLORS[index % ROUTE_COLORS.length];
       return '<button type="button" class="plan-item' + (selected ? ' plan-selected' : '') +
         '" data-plan-index="' + index + '" aria-pressed="' + selected + '">' +
-        '<span class="plan-title"><span class="plan-color" style="background:' + color + '"></span>' +
+        '<span class="plan-title">' +
         '方案 ' + (index + 1) + (index === 0 ? '（最快捷）' : '') +
         (selected ? ' · 已选中' : '') + '</span>' +
         '<span class="plan-meta">' + escapeHtml(meta.parts.join(' · ')) +
@@ -2584,6 +2630,8 @@
     if (index < 0 || index >= state.plans.length) return;
     var plan = state.plans[index];
     var token = ++state.planLoadToken;
+    state.focusedLeg = -1;
+    if (els.result) els.result.scrollTop = 0;
     state.selectedPlanIndex = index;
     state.debug.selectedPlanIndex = index;
     state.lineLoading = false;
@@ -2819,6 +2867,12 @@
   }
 
   function bindEvents() {
+    if (els.routeLegend) {
+      els.routeLegend.addEventListener('click', function (event) {
+        var button = event.target.closest('button[data-leg]');
+        if (button) focusRouteLeg(Number(button.dataset.leg));
+      });
+    }
     bindShopPanelInput(els.shopPicker);
     bindShopPanelInput(els.shopCard);
     els.searchBtn.addEventListener('click', doSearch);
@@ -3020,6 +3074,7 @@
       notice: $('notice'),
       result: $('result'),
       resultSummary: $('result-summary'),
+      routeLegend: $('route-legend'),
       resultBody: $('result-body'),
       resultToggle: $('result-toggle'),
       fitBtn: $('fit-btn'),

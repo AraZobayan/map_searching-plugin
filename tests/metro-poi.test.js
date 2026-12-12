@@ -107,6 +107,26 @@ test('后续结果补全地址后合并两个已显示的记录，保留首个�
   assert.equal(Object.values(app.state.poiShops)[0].lng, b.lng);
 });
 
+test('步行、地铁、步行分色绘制，缺少折线的段不会导致图例错位', () => {
+  const { app } = loadApp();
+  const lines = [];
+  app.state.AMap.Polyline = class { constructor(options) { this.options = options; } };
+  app.state.map = { add(line) { lines.push(line.options); }, remove() {} };
+  const walk = { transit_mode: 'WALK', transit: { path: [[120, 30.001], [120, 30]] } };
+  const plan = { segments: [walk, { transit_mode: 'WALK' }, ride(a, b, 600),
+    { walking: { steps: [{ path: '120.02,30;120.02,30.001' }] } }] };
+  app.drawRoutes([plan], end, c);
+  assert.deepEqual(lines.map(line => line.strokeStyle), ['dashed', 'solid', 'dashed']);
+  assert.equal(new Set(lines.map(line => line.strokeColor)).size, 3);
+  assert.deepEqual(Array.from(app.state.routeLegs, leg => leg.label), ['步行', '1号线', '步行']);
+  assert.deepEqual(Array.from(app.state.routeLegs, leg => leg.color), lines.map(line => line.strokeColor));
+  app.clearOverlays();
+  app.drawRoutes([{ segments: [] }], end, c);
+  assert.equal(app.state.routeLegs.length, 0);
+  assert.equal(app.state.debug.usedStraightFallback, true);
+  assert.equal(lines.at(-1).strokeColor, '#dc2626');
+});
+
 test('折返经过首站附近，首站仍须走完原方案', () => {
   const { app } = loadApp();
   const plan = { segments: [ride(a, b, 600), ride(b, c, 600), ride(c, end, 600)] };
