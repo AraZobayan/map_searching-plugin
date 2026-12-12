@@ -126,6 +126,35 @@ test('反向折线按乘车方向估算途经站，并计入后续步行', () =>
   assert.equal(app.computeStationToB(plan, stations).map[via.key].minutes, 17);
 });
 
+test('反向乘车按行进方向列站，剔除偏离折线的站，跨段合并换乘站', () => {
+  const { app } = loadApp();
+  const via = stop('途经', 120.01);
+  const spur = stop('支线站', 120.01, 30.01);
+  const first = ride(b, a, 600);
+  first.transit.path.reverse();
+  const next = ride({ ...a, id: '' }, end, 300);
+  next.instruction = '乘坐2号线(上行)';
+  const lines = { '1号线': { stations: [a, spur, via, b] } };
+  const stations = app.buildStations([{ segments: [first, { transit_mode: 'WALK' }, next] }], lines);
+  assert.deepEqual(Array.from(stations, s => s.name), [b.name, via.name, a.name, end.name]);
+  assert.deepEqual(Array.from(stations, app.stationKind), ['stop', 'via', 'transfer', 'stop']);
+  assert.deepEqual(Array.from(stations[2].lines), ['1号线', '2号线']);
+  assert.deepEqual(Array.from(app.state.debug.segmentSlices[0].dropped), [spur.name]);
+});
+
+test('旧版公交段缺少折线时，从整线站序反向截取，并可用站点坐标绘制路线', () => {
+  const { app } = loadApp();
+  const via = stop('途经', 120.01);
+  const busline = { name: '8路', departure_stop: b, via_stops: [via], arrival_stop: a };
+  const plan = { segments: { transit: { buslines: busline } } };
+  const stations = app.buildStations([plan], { '8路': { stations: [end, a, via, b] } });
+  assert.deepEqual(Array.from(stations, s => s.name), [b.name, via.name, a.name]);
+  assert.equal(app.state.debug.segmentSlices[0].method, 'index');
+  assert.equal(app.state.debug.segmentSlices[0].mileageUnavailable, true);
+  assert.deepEqual(Array.from(app.planPaths(plan)[0], point => Array.from(point)),
+    [b, via, a].map(s => [s.lng, s.lat]));
+});
+
 test('已知时间保留，缺失段只分摊剩余时间', () => {
   const { app } = loadApp();
   const plan = { time: 1200, segments: [ride(a, b, 900), ride(b, end)] };

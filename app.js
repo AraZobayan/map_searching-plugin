@@ -14,6 +14,8 @@
   'use strict';
 
   var travelTime = window.MetroTravelTime;
+  var routeParser = window.createMetroRouteParser(toLngLat, travelTime);
+  var toArrayLike = routeParser.toArrayLike;
   var poiStore = window.createMetroPoiStore(poiStationKey, travelTime.distanceMeters);
 
   // 多方案路线配色（方案 1 最醒目）
@@ -325,173 +327,6 @@
     return attempt();
   }
 
-  // ------------------------------------------------------- 站点合并与去重
-
-  function normalizeStop(stop) {
-    if (!stop) return null;
-    // 兼容两种形态：带 location 的原始站，和已归一化的 {lng,lat} 站
-    var ll = toLngLat(stop.location) || toLngLat(stop);
-    if (!ll) return null;
-    return {
-      name: stop.name || '未命名站点',
-      id: stop.id ? String(stop.id) : '',
-      lng: ll.getLng(),
-      lat: ll.getLat(),
-    };
-  }
-
-  // 同一个站可能一次带 id、一次只有坐标，所以两种键都要认
-  function stationKeys(stop) {
-    var keys = [];
-    if (stop.id) keys.push('id:' + stop.id);
-    keys.push('ll:' + stop.lng.toFixed(6) + ',' + stop.lat.toFixed(6));
-    return keys;
-  }
-
-  function sameStation(a, b) {
-    if (!a || !b) return false;
-    if (a.id && b.id && a.id === b.id) return true;
-    return Math.abs(a.lng - b.lng) < 1e-6 && Math.abs(a.lat - b.lat) < 1e-6;
-  }
-
-  // -------------------------------------------------- 解析 Transfer 段（2.0 真实结构优先）
-
-  // 旧结构兼容用：判断一个对象像不像「公交线路」
-  function isBuslineLike(value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    var hasStops = !!(value.departure_stop || value.arrival_stop || value.via_stops);
-    if (!hasStops) return false;
-    return !!(value.name || value.type || value.id ||
-      value.path !== undefined || value.polyline !== undefined || value.distance !== undefined);
-  }
-
-  // 数组、类数组对象、单个对象都转成数组
-  function toArrayLike(value) {
-    if (!value) return [];
-    if (Array.isArray(value)) return value;
-    if (typeof value === 'object') {
-      if (isBuslineLike(value)) return [value];
-      return Object.keys(value).map(function (key) { return value[key]; });
-    }
-    return [];
-  }
-
-  function readBuslines(value) {
-    return toArrayLike(value).filter(isBuslineLike);
-  }
-
-  function planSegments(plan) {
-    if (!plan || typeof plan !== 'object') return [];
-    var segments = plan.segments;
-    if (!segments) return [];
-    if (Array.isArray(segments)) return segments;
-    if (segments.walking || segments.transit || segments.transit_mode) return [segments];
-    return toArrayLike(segments);
-  }
-
-  // 段类型：2.0 真实结构在 segment.transit_mode（WALK / SUBWAY / BUS）
-  function segmentMode(segment) {
-    if (!segment || typeof segment !== 'object') return '';
-    var mode = String(segment.transit_mode || '').toUpperCase();
-    if (mode) return mode;
-    if (segment.walking) return 'WALK';
-    if (segment.transit && (segment.transit.on_station || segment.transit.off_station)) return 'TRANSIT';
-    if (segment.transit && (segment.transit.buslines || segment.buslines)) return 'BUS';
-    return '';
-  }
-
-  function segmentTransit(segment) {
-    return (segment && segment.transit) || {};
-  }
-
-  // 线路名只存在于 instruction，如「乘坐地铁1号线(湘湖--萧山国际机场)…」→ 地铁1号线
-  function segmentLineName(segment) {
-    var instruction = String((segment && segment.instruction) || '').trim();
-    if (instruction) {
-      var match = instruction.match(/乘坐(.+?)[\(（]/);
-      if (match && match[1]) return match[1].trim();
-      match = instruction.match(/乘坐([^，,。;；\s]+?号线)/);
-      if (match && match[1]) return match[1].trim();
-      match = instruction.match(/乘坐([^，,。;；\s]+?路)/);
-      if (match && match[1]) return match[1].trim();
-      // 抽不到就用整段说明当名字
-      return instruction;
-    }
-    // 旧结构兼容：busline.name
-    var legacy = readBuslines(segmentTransit(segment).buslines)[0];
-    return (legacy && (legacy.name || legacy.type)) || '';
-  }
-
-  // 段的折线：真实结构在 transit.path；旧结构兼容 walking.steps / buslines[].path
-  function segmentPathPoints(segment) {
-    var transit = segmentTransit(segment);
-    var path = normalizePath(transit.path);
-    if (path.length > 1) return path;
-
-    // 旧版步行段：segment.walking.steps[].path
-    var walking = (segment && segment.walking) || transit.walking;
-    if (walking && walking.steps) {
-      var walkPoints = [];
-      toArrayLike(walking.steps).forEach(function (step) {
-        normalizePath(step && step.path).forEach(function (point) { walkPoints.push(point); });
-      });
-      if (walkPoints.length > 1) return walkPoints;
-    }
-
-    // 真实结构里步行段的 steps 也可能挂在 transit.steps 下
-    if (transit.steps) {
-      var stepPoints = [];
-      toArrayLike(transit.steps).forEach(function (step) {
-        normalizePath(step && step.path).forEach(function (point) { stepPoints.push(point); });
-      });
-      if (stepPoints.length > 1) return stepPoints;
-    }
-
-    // 旧结构兼容：buslines[0].path / polyline / 站点坐标
-    var legacy = readBuslines(transit.buslines)[0];
-    if (legacy) {
-      var legacyPath = normalizePath(legacy.path);
-      if (legacyPath.length < 2) legacyPath = normalizePath(legacy.polyline);
-      if (legacyPath.length < 2) legacyPath = buslineStopPoints(legacy);
-      if (legacyPath.length > 1) return legacyPath;
-    }
-    return [];
-  }
-
-  // 段的上/下车站：真实结构 transit.on_station / off_station；旧结构兼容 buslines
-  function segmentStations(segment) {
-    var transit = segmentTransit(segment);
-    var on = normalizeStop(transit.on_station) || normalizeStop(transit.departure_stop);
-    var off = normalizeStop(transit.off_station) || normalizeStop(transit.arrival_stop);
-    var legacy = readBuslines(transit.buslines)[0];
-    if (legacy) {
-      if (!on) on = normalizeStop(legacy.departure_stop);
-      if (!off) off = normalizeStop(legacy.arrival_stop);
-    }
-    return { on: on, off: off, legacy: legacy };
-  }
-
-  // 方案里的线路名（按出现顺序去重）
-  function planLineNames(plan) {
-    var names = [];
-    planSegments(plan).forEach(function (segment) {
-      if (segmentMode(segment) === 'WALK') return;
-      var name = segmentLineName(segment);
-      if (name && names.indexOf(name) < 0) names.push(name);
-    });
-    return names;
-  }
-
-  function collectPlanLineNames(plans) {
-    var names = [];
-    (plans || []).forEach(function (plan) {
-      planLineNames(plan).forEach(function (name) {
-        if (names.indexOf(name) < 0) names.push(name);
-      });
-    });
-    return names;
-  }
-
   // ---------------------------------------------- 途经站：LineSearch 补全线路站点
 
   function lineCacheKey(city, lineName) {
@@ -530,53 +365,19 @@
     return false;
   }
 
-  // 按站点在路线折线上的投影位置排序（沿线找店需要按顺序看站）
-  function sortStationsByRoute(stations, routePoints) {
-    if (!routePoints || routePoints.length < 2 || !stations.length) return stations;
-    var cumulative = [0];
-    for (var i = 1; i < routePoints.length; i += 1) {
-      var dx = routePoints[i][0] - routePoints[i - 1][0];
-      var dy = routePoints[i][1] - routePoints[i - 1][1];
-      cumulative.push(cumulative[i - 1] + Math.sqrt(dx * dx + dy * dy));
-    }
-    stations.forEach(function (station) {
-      var best = Infinity;
-      var bestPos = 0;
-      for (var j = 1; j < routePoints.length; j += 1) {
-        var a = routePoints[j - 1];
-        var b = routePoints[j];
-        var vx = b[0] - a[0];
-        var vy = b[1] - a[1];
-        var lengthSq = vx * vx + vy * vy;
-        var t = lengthSq ? ((station.lng - a[0]) * vx + (station.lat - a[1]) * vy) / lengthSq : 0;
-        t = Math.max(0, Math.min(1, t));
-        var px = a[0] + t * vx;
-        var py = a[1] + t * vy;
-        var dist = (station.lng - px) * (station.lng - px) + (station.lat - py) * (station.lat - py);
-        if (dist < best) {
-          best = dist;
-          bestPos = cumulative[j - 1] + t * Math.sqrt(lengthSq);
-        }
-      }
-      station.routePos = bestPos;
-      station.routeDistance = Math.sqrt(best);
-    });
-    return stations.sort(function (a, b) { return a.routePos - b.routePos; });
-  }
-
   // 路线上下文：折线点（用于投影排序）+ 外接矩形（PlaceSearch 范围）
   function buildRouteContext(plans) {
     var ordered = [];
     if (plans && plans[0]) {
-      planPaths(plans[0]).forEach(function (path) {
+      routeParser.planPaths(plans[0]).forEach(function (path) {
         path.forEach(function (point) { ordered.push(point); });
       });
     }
     var all = ordered.slice();
     (plans || []).forEach(function (plan) {
-      planSegments(plan).forEach(function (segment) {
-        if (segmentMode(segment) === 'WALK') return;
-        var ends = segmentStations(segment);
+      routeParser.planSegments(plan).forEach(function (segment) {
+        if (routeParser.segmentMode(segment) === 'WALK') return;
+        var ends = routeParser.segmentStations(segment);
         if (ends.on) all.push([ends.on.lng, ends.on.lat]);
         if (ends.off) all.push([ends.off.lng, ends.off.lat]);
       });
@@ -805,7 +606,7 @@
     var stations = [];
     toArrayLike(items).forEach(function (item) {
       if (!poiHasLine(item, lineName)) return;
-      var stop = normalizeStop(item);
+      var stop = routeParser.normalizeStop(item);
       if (stop) stations.push(stop);
     });
     return stations;
@@ -872,7 +673,7 @@
             res.items.forEach(function (item) {
               // LineSearch 返回的线路名要和目标线路一致，避免「1号线」命中「11号线」
               if (item.__lineName && lineNameKey(item.__lineName) !== lineNameKey(lineName)) return;
-              var stop = normalizeStop(item);
+              var stop = routeParser.normalizeStop(item);
               if (stop) matched.push(stop);
             });
           } else {
@@ -891,7 +692,7 @@
           });
           if (matched.length >= 2) {
             // LineSearch 返回的就是线路有序站序列，不能按路线投影重排；其他来源是无序 POI 才排序
-            if (!source.lineSpecific) sortStationsByRoute(matched, context && context.routePoints);
+            if (!source.lineSpecific) routeParser.sortStationsByRoute(matched, context && context.routePoints);
             if (!adopted) {
               adopted = { source: source.name, keyword: keyword, stations: matched };
             }
@@ -942,174 +743,8 @@
     }, Promise.resolve()).then(function () { return map; });
   }
 
-  // 在整条线有序站序列里定位一个站：先 id、再站名、最后坐标最近邻
-  function locateStationIndex(sequence, target) {
-    if (!sequence || !sequence.length || !target) return -1;
-    var i;
-    if (target.id) {
-      for (i = 0; i < sequence.length; i += 1) {
-        if (sequence[i].id && String(sequence[i].id) === String(target.id)) return i;
-      }
-    }
-    if (target.name) {
-      for (i = 0; i < sequence.length; i += 1) {
-        if (sequence[i].name === target.name) return i;
-      }
-    }
-    var best = -1;
-    var bestDist = Infinity;
-    for (i = 0; i < sequence.length; i += 1) {
-      var dx = sequence[i].lng - target.lng;
-      var dy = sequence[i].lat - target.lat;
-      var dist = dx * dx + dy * dy;
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = i;
-      }
-    }
-    return best;
-  }
-
-  // 截取一段 transit 在整条线站序列中的区间（含上下车站）
-  function segmentSliceStations(segment, lineInfo) {
-    var ends = segmentStations(segment);
-    var sequence = lineInfo && lineInfo.stations ? lineInfo.stations : [];
-    if (!sequence.length || (!ends.on && !ends.off)) {
-      return { stops: [], onIndex: -1, offIndex: -1, missing: true, ends: ends };
-    }
-    var onIndex = locateStationIndex(sequence, ends.on);
-    var offIndex = locateStationIndex(sequence, ends.off);
-    if (onIndex < 0 || offIndex < 0) {
-      return { stops: [], onIndex: onIndex, offIndex: offIndex, missing: true, ends: ends };
-    }
-    var start = Math.min(onIndex, offIndex);
-    var end = Math.max(onIndex, offIndex);
-    var stops = sequence.slice(start, end + 1);
-    // 反向乘车：按行驶方向反转，保证段首是上车站、段尾是下车站
-    if (offIndex < onIndex) stops = stops.slice().reverse();
-    return {
-      stops: stops,
-      onIndex: onIndex,
-      offIndex: offIndex,
-      missing: false,
-      reversed: offIndex < onIndex,
-      ends: ends,
-    };
-  }
-
-  function keptHasStation(kept, stop) {
-    return kept.some(function (item) {
-      return sameStation(item.stop, stop) ||
-        (item.stop.name && stop.name && item.stop.name === stop.name);
-    });
-  }
-
-  // 按折线里程截取一段 transit 的站：只保留 [s_on,s_off] 内且离折线 <=300m 的站
-  function segmentArcSliceStations(segment, lineInfo) {
-    var ends = segmentStations(segment);
-    var sequence = lineInfo && lineInfo.stations ? lineInfo.stations : [];
-    var path = normalizePath(segmentTransit(segment).path);
-    if (path.length < 2) {
-      // 折线点数不够：退回旧下标法，并在调试区标注「里程法不可用」
-      var indexFallback = segmentSliceStations(segment, lineInfo);
-      return Object.assign({}, indexFallback, {
-        method: 'index',
-        mileageUnavailable: true,
-        candidateCount: sequence.length,
-        keptCount: indexFallback.stops.length,
-        dropped: [],
-        droppedTotal: 0,
-        sOn: null,
-        sOff: null,
-      });
-    }
-    if (!sequence.length || !ends.on || !ends.off) {
-      var fallback = segmentSliceStations(segment, lineInfo);
-      return Object.assign({}, fallback, {
-        method: 'index',
-        candidateCount: sequence.length,
-        keptCount: fallback.stops.length,
-        dropped: [],
-        droppedTotal: 0,
-        sOn: null,
-        sOff: null,
-      });
-    }
-
-    var cumulative = travelTime.pathCumulative(path);
-    var onProjection = travelTime.projectPointOnPath([ends.on.lng, ends.on.lat], path, cumulative);
-    var offProjection = travelTime.projectPointOnPath([ends.off.lng, ends.off.lat], path, cumulative);
-    if (!isFinite(onProjection.s) || !isFinite(offProjection.s)) {
-      var fallback2 = segmentSliceStations(segment, lineInfo);
-      return Object.assign({}, fallback2, {
-        method: 'index',
-        candidateCount: sequence.length,
-        keptCount: fallback2.stops.length,
-        dropped: [],
-        droppedTotal: 0,
-        sOn: null,
-        sOff: null,
-      });
-    }
-
-    var low = Math.min(onProjection.s, offProjection.s);
-    var high = Math.max(onProjection.s, offProjection.s);
-    var kept = [];
-    var dropped = [];
-    sequence.forEach(function (stop) {
-      var projection = travelTime.projectPointOnPath([stop.lng, stop.lat], path, cumulative);
-      if (projection.distance > 300 || projection.s < low - 1 || projection.s > high + 1) {
-        dropped.push(stop.name);
-        return;
-      }
-      kept.push({ stop: stop, s: projection.s, distance: projection.distance });
-    });
-
-    // 上下车站必须出现在段首/段尾（线路站表里站名可能不同，用坐标投影兜底）
-    if (!keptHasStation(kept, ends.on)) {
-      kept.push({ stop: ends.on, s: onProjection.s, distance: onProjection.distance });
-    }
-    if (!keptHasStation(kept, ends.off)) {
-      kept.push({ stop: ends.off, s: offProjection.s, distance: offProjection.distance });
-    }
-    kept.sort(function (a, b) {
-      return onProjection.s <= offProjection.s ? a.s - b.s : b.s - a.s;
-    });
-
-    var stops = [];
-    kept.forEach(function (item) {
-      var last = stops[stops.length - 1];
-      if (last && (sameStation(last, item.stop) || (last.name && last.name === item.stop.name))) return;
-      stops.push(item.stop);
-    });
-
-    return {
-      method: 'arc',
-      sOn: onProjection.s,
-      sOff: offProjection.s,
-      candidateCount: sequence.length,
-      keptCount: stops.length,
-      dropped: dropped.slice(0, 10),
-      droppedTotal: dropped.length,
-      mileageUnavailable: false,
-      missing: false,
-      stops: stops,
-      ends: ends,
-    };
-  }
-
-  // 在入口适配高德方案，时间计算使用统一的路段、坐标和站点角色。
-  function buildSegmentTimeline(plan) {
-    var segments = planSegments(plan).map(function (segment) {
-      var ends = segmentStations(segment);
-      return { mode: segmentMode(segment), time: segment.time, distance: segment.distance, path: segmentPathPoints(segment),
-        on: ends.on, off: ends.off };
-    });
-    return travelTime.makeTimeline(segments, plan && plan.time);
-  }
-
   function computeStationToB(plan, stations) {
-    return travelTime.stationTimes(buildSegmentTimeline(plan), stations || []);
+    return travelTime.stationTimes(routeParser.buildSegmentTimeline(plan), stations || []);
   }
 
   // 同时估算直达步行与经站通勤，让所有店铺按相同口径排序。
@@ -1118,7 +753,7 @@
     var routeStations = state.stations || [];
     var routeKeys = {};
     routeStations.forEach(function (station) {
-      routeKeys[station.key || stationKeys(station)[0]] = true;
+      routeKeys[station.key || routeParser.stationKeys(station)[0]] = true;
     });
     var estimate = computeStationToB(plan, routeStations);
     var shops = Object.keys(state.poiShops).map(function (id) { return state.poiShops[id]; });
@@ -1137,7 +772,7 @@
     var outsideStations = 0;
     if (state.poiActive && state.poiStations.length) {
       state.poiStations.forEach(function (station) {
-        var key = station.key || stationKeys(station)[0];
+        var key = station.key || routeParser.stationKeys(station)[0];
         // 只统计用户真正加载过的段外站，不把整条线未查的站都算进来
         if (!routeKeys[key] && state.poiQueried[key]) outsideStations += 1;
       });
@@ -1154,150 +789,8 @@
     return shops;
   }
 
-  // 合并所有方案的地铁/公交站点，按站点 id 或坐标去重，并标注角色
-  // lineStations: { 线路名: { stations: [{name,id,lng,lat}], ... } }，来自 LineSearch
   function buildStations(plans, lineStations) {
-    if (state.debug) {
-      state.debug.lastBuildPlanCount = (plans || []).length;
-      state.debug.segmentSlices = [];
-      state.debug.viaMissing = false;
-    }
-    var byKey = {};
-    var list = [];
-
-    function touch(stop, planIndex, segmentIndex, role) {
-      if (!stop) return null;
-      var keys = stationKeys(stop);
-      var station = null;
-      keys.forEach(function (key) {
-        if (!station && byKey[key]) station = byKey[key];
-      });
-      if (!station) {
-        station = {
-          key: keys[0],
-          name: stop.name,
-          id: stop.id,
-          lng: stop.lng,
-          lat: stop.lat,
-          transfer: false,
-          board: false,
-          alight: false,
-          via: false,
-          visits: [],
-          planIndexes: [],
-          lines: [],
-        };
-        list.push(station);
-      }
-      if (role) station.visits.push({ segmentIndex: segmentIndex, role: role });
-      // 两种键都指向同一个站，后续带 id 或不带 id 的记录都能合并
-      keys.forEach(function (key) { byKey[key] = station; });
-      if (station.planIndexes.indexOf(planIndex) < 0) station.planIndexes.push(planIndex);
-      return station;
-    }
-
-    function addLine(station, lineName) {
-      if (lineName && station.lines.indexOf(lineName) < 0) station.lines.push(lineName);
-    }
-
-    plans.forEach(function (plan, planIndex) {
-      try {
-        var previousOff = null;
-        planSegments(plan).forEach(function (segment, segmentIndex) {
-          var mode = segmentMode(segment);
-          if (!mode || mode === 'WALK') return; // 步行段没有站点角色
-
-          var lineName = segmentLineName(segment);
-          var ends = segmentStations(segment);
-          var lineInfo = lineName && lineStations ? lineStations[lineName] : null;
-          // 优先按折线里程截取；折线不足时函数内部退回下标法
-          var slice = segmentArcSliceStations(segment, lineInfo);
-
-          if (slice.stops.length) {
-            // 只画这一段内的站：段首上车站、段尾下车站、中间途经站
-            slice.stops.forEach(function (stop, stopIndex) {
-              var role = stopIndex === 0 ? 'on' : (stopIndex === slice.stops.length - 1 ? 'off' : 'via');
-              var station = touch(stop, planIndex, segmentIndex, role);
-              if (!station) return;
-              addLine(station, lineName);
-              if (stopIndex === 0) station.board = true;
-              if (stopIndex === slice.stops.length - 1) station.alight = true;
-              if (stopIndex > 0 && stopIndex < slice.stops.length - 1) station.via = true;
-            });
-            // 换乘站：上一段下车站 == 本段第一个站
-            if (previousOff && slice.stops[0] && sameStation(previousOff, slice.stops[0])) {
-              var transferStation = touch(slice.stops[0], planIndex);
-              if (transferStation) transferStation.transfer = true;
-            }
-            previousOff = slice.stops[slice.stops.length - 1];
-          } else {
-            // 站序列拿不到：退回只画上下车站（结果面板会明确提示）
-            if (ends.on) {
-              var boardStation = touch(ends.on, planIndex, segmentIndex, 'on');
-              if (boardStation) {
-                boardStation.board = true;
-                addLine(boardStation, lineName);
-              }
-            }
-            if (ends.off) {
-              var alightStation = touch(ends.off, planIndex, segmentIndex, 'off');
-              if (alightStation) {
-                alightStation.alight = true;
-                addLine(alightStation, lineName);
-              }
-            }
-            if (previousOff && ends.on && sameStation(previousOff, ends.on)) {
-              var transferStation2 = touch(ends.on, planIndex);
-              if (transferStation2) transferStation2.transfer = true;
-            }
-            // 旧结构兼容：busline 自带的 via_stops
-            var addedLegacyVia = false;
-            if (ends.legacy) {
-              toArrayLike(ends.legacy.via_stops).forEach(function (rawStop) {
-                var stop = normalizeStop(rawStop);
-                if (!stop) return;
-                var viaStation = touch(stop, planIndex, segmentIndex, 'via');
-                if (viaStation) {
-                  viaStation.via = true;
-                  addLine(viaStation, lineName);
-                  addedLegacyVia = true;
-                }
-              });
-            }
-            previousOff = ends.off;
-            if (state.debug && !addedLegacyVia) state.debug.viaMissing = true;
-          }
-
-          if (state.debug && state.debug.segmentSlices) {
-            state.debug.segmentSlices.push({
-              lineName: lineName,
-              method: slice.method || 'index',
-              sOn: slice.sOn,
-              sOff: slice.sOff,
-              candidateCount: slice.candidateCount || 0,
-              keptCount: slice.keptCount || 0,
-              dropped: slice.dropped || [],
-              droppedTotal: slice.droppedTotal || 0,
-              mileageUnavailable: !!slice.mileageUnavailable,
-              count: slice.stops.length,
-              missing: slice.missing,
-            });
-          }
-        });
-      } catch (err) {
-        if (state.debug && state.debug.drawErrors) {
-          state.debug.drawErrors.push('方案 ' + (planIndex + 1) + ' 解析站点失败：' + messageOf(err));
-        }
-      }
-    });
-
-    return list;
-  }
-
-  function stationKind(station) {
-    if (station.transfer) return 'transfer';
-    if (station.board || station.alight) return 'stop';
-    return 'via';
+    return routeParser.buildStations(plans, lineStations, state.debug);
   }
 
   // ------------------------------------------------------------ 地图绘制
@@ -1373,83 +866,6 @@
     hideResult();
   }
 
-  // 高德返回的 path / polyline 可能是 LngLat 数组、[lng,lat] 数组、"lng,lat;lng,lat" 字符串，
-  // 统一转成 [[lng, lat], ...]，保证 Polyline 一定拿到合法坐标
-  function normalizePath(raw) {
-    var points = [];
-    if (!raw) return points;
-    if (typeof raw === 'string') {
-      raw.split(';').forEach(function (pair) {
-        var ll = toLngLat(pair);
-        if (ll) points.push([ll.getLng(), ll.getLat()]);
-      });
-      return points;
-    }
-    if (Array.isArray(raw)) {
-      // 单个点：[lng, lat]
-      if (raw.length >= 2 && typeof raw[0] === 'number' && typeof raw[1] === 'number') {
-        var single = toLngLat(raw);
-        if (single) points.push([single.getLng(), single.getLat()]);
-        return points;
-      }
-      raw.forEach(function (item) {
-        var ll = toLngLat(item);
-        if (ll) points.push([ll.getLng(), ll.getLat()]);
-      });
-      return points;
-    }
-    var one = toLngLat(raw);
-    if (one) points.push([one.getLng(), one.getLat()]);
-    return points;
-  }
-
-  // 一条公交线路上按顺序的站点坐标：上车站 → 途经站 → 下车站
-  function buslineStopPoints(busline) {
-    var points = [];
-    function add(stop) {
-      var normalized = normalizeStop(stop);
-      if (normalized) points.push([normalized.lng, normalized.lat]);
-    }
-    add(busline.departure_stop);
-    toArrayLike(busline.via_stops).forEach(add);
-    add(busline.arrival_stop);
-    return points;
-  }
-
-  // 整个方案按顺序的站点坐标（跨换乘段串联），作为拿不到 path 时的兜底折线
-  function planStopsPath(plan) {
-    var points = [];
-    function push(point) {
-      var last = points[points.length - 1];
-      if (!last || last[0] !== point[0] || last[1] !== point[1]) points.push(point);
-    }
-    planSegments(plan).forEach(function (segment) {
-      var mode = segmentMode(segment);
-      if (!mode || mode === 'WALK') return;
-      var ends = segmentStations(segment);
-      if (ends.on) push([ends.on.lng, ends.on.lat]);
-      // 旧结构兼容：busline 的 via_stops
-      if (ends.legacy) {
-        toArrayLike(ends.legacy.via_stops).forEach(function (rawStop) {
-          var stop = normalizeStop(rawStop);
-          if (stop) push([stop.lng, stop.lat]);
-        });
-      }
-      if (ends.off) push([ends.off.lng, ends.off.lat]);
-    });
-    return points;
-  }
-
-  // 一个方案要画的折线：2.0 真实结构直接用 segment.transit.path
-  function planPaths(plan) {
-    var paths = [];
-    planSegments(plan).forEach(function (segment) {
-      var path = segmentPathPoints(segment);
-      if (path.length > 1) paths.push(path);
-    });
-    return paths;
-  }
-
   function drawRoutes(plans, origin, dest) {
     var AMap = state.AMap;
     state.debug.planPathCounts = [];
@@ -1458,7 +874,7 @@
       var isFirst = planIndex === 0;
       var paths = [];
       try {
-        paths = planPaths(plan);
+        paths = routeParser.planPaths(plan);
       } catch (err) {
         state.debug.drawErrors.push('方案 ' + (planIndex + 1) + ' 取折线失败：' + messageOf(err));
       }
@@ -1468,7 +884,7 @@
 
       if (!items.length) {
         // 整条方案一段 path 都没有：用跨段串联的站点坐标兜底
-        var stopsPath = planStopsPath(plan);
+        var stopsPath = routeParser.planStopsPath(plan);
         if (stopsPath.length > 1) {
           items.push({ points: stopsPath, dashed: false });
           state.debug.usedStopsFallback = true;
@@ -1541,7 +957,7 @@
   function drawStationMarkers(stations) {
     var AMap = state.AMap;
     stations.forEach(function (station) {
-      var kind = stationKind(station);
+      var kind = routeParser.stationKind(station);
       var marker = new AMap.Marker({
         position: [station.lng, station.lat],
         content: '<div class="mk mk-' + kind + '"><span class="mk-dot"></span></div>',
@@ -1594,7 +1010,7 @@
 
   function poiStationKey(station) {
     if (!station) return '';
-    return station.key || stationKeys(station)[0];
+    return station.key || routeParser.stationKeys(station)[0];
   }
 
   function poiCategoryClass(category) {
@@ -1827,9 +1243,9 @@
     var list = [];
 
     function touch(stop, lineName, role) {
-      var normalized = normalizeStop(stop);
+      var normalized = routeParser.normalizeStop(stop);
       if (!normalized) return null;
-      var key = stationKeys(normalized)[0];
+      var key = routeParser.stationKeys(normalized)[0];
       var station = byKey[key];
       if (!station) {
         station = {
@@ -1858,7 +1274,7 @@
 
     var plan = state.plans[state.selectedPlanIndex];
     if (plan) {
-      planLineNames(plan).forEach(function (lineName) {
+      routeParser.planLineNames(plan).forEach(function (lineName) {
         var info = state.lineStations[lineName];
         toArrayLike(info && info.stations).forEach(function (stop) {
           touch(stop, lineName, 'via');
@@ -1934,9 +1350,9 @@
     var plan = state.plans[state.selectedPlanIndex];
     if (!plan) return;
     var addedStations = 0;
-    planLineNames(plan).forEach(function (lineName, lineIndex) {
+    routeParser.planLineNames(plan).forEach(function (lineName, lineIndex) {
       var info = state.lineStations[lineName];
-      var stations = toArrayLike(info && info.stations).map(normalizeStop).filter(Boolean);
+      var stations = toArrayLike(info && info.stations).map(routeParser.normalizeStop).filter(Boolean);
       if (stations.length > 1) {
         var path = stations.map(function (station) { return [station.lng, station.lat]; });
         try {
@@ -1959,7 +1375,7 @@
       }
       stations.forEach(function (stop) {
         var inSegment = state.stations.some(function (segmentStation) {
-          return sameStation(segmentStation, stop);
+          return routeParser.sameStation(segmentStation, stop);
         });
         if (inSegment) return;
         try {
@@ -2888,19 +2304,19 @@
 
     var plan = state.plans[0];
     if (plan) {
-      var segments = planSegments(plan);
-      var modes = segments.map(function (segment) { return segmentMode(segment) || '未知'; });
+      var segments = routeParser.planSegments(plan);
+      var modes = segments.map(function (segment) { return routeParser.segmentMode(segment) || '未知'; });
       lines.push('第一方案段：' + (modes.length ? modes.join(' → ') : '没有 segments'));
-      var lineNames = planLineNames(plan);
+      var lineNames = routeParser.planLineNames(plan);
       if (!lineNames.length) lines.push('  线路名：未解析到（instruction 可能为空）');
       lineNames.forEach(function (lineName) {
         lines.push('  线路 ' + lineName);
         segments.forEach(function (segment) {
-          if (segmentMode(segment) === 'WALK') return;
-          if (segmentLineName(segment) !== lineName) return;
-          var ends = segmentStations(segment);
+          if (routeParser.segmentMode(segment) === 'WALK') return;
+          if (routeParser.segmentLineName(segment) !== lineName) return;
+          var ends = routeParser.segmentStations(segment);
           lines.push('    ' + (ends.on ? ends.on.name : '?') + ' → ' + (ends.off ? ends.off.name : '?') +
-            '；transit.path：' + describePath(segmentTransit(segment).path));
+            '；transit.path：' + describePath(routeParser.segmentTransit(segment).path));
         });
       });
     } else {
@@ -3027,7 +2443,7 @@
     var parts = ['约 ' + minutes + ' 分钟'];
     if (plan.distance) parts.push(formatDistance(plan.distance));
     if (plan.walking_distance) parts.push('步行 ' + formatDistance(plan.walking_distance));
-    var lines = planLineNames(plan);
+    var lines = routeParser.planLineNames(plan);
     if (lines.length > 1) parts.push('换乘 ' + (lines.length - 1) + ' 次');
     return { parts: parts, lines: lines };
   }
@@ -3068,7 +2484,7 @@
     }
     var list = state.poiActive && state.poiStations.length ? state.poiStations : state.stations;
     els.stationList.innerHTML = list.map(function (station) {
-      var kind = stationKind(station);
+      var kind = routeParser.stationKind(station);
       var key = poiStationKey(station);
       var extra = [];
       if (station.lines.length) extra.push(station.lines.join(' / '));
@@ -3107,7 +2523,7 @@
         summary.push('正在加载途经站…');
       } else {
         var counts = { transfer: 0, stop: 0, via: 0 };
-        state.stations.forEach(function (station) { counts[stationKind(station)] += 1; });
+        state.stations.forEach(function (station) { counts[routeParser.stationKind(station)] += 1; });
         summary.push('换乘站 ' + counts.transfer + ' · 上下车站 ' + counts.stop + ' · 途经站 ' + counts.via);
         if (state.debug.viaMissing) summary.push('途经站缺失，只显示上下车站。');
         if (!state.stations.length) summary.push('没有解析到站点，请点开下方「调试信息」把 JSON 复制给开发者。');
@@ -3187,7 +2603,7 @@
     renderPoiPanel();
     fitOverlays('select-start');
 
-    var lineNames = planLineNames(plan);
+    var lineNames = routeParser.planLineNames(plan);
     if (!lineNames.length) {
       updateSummary();
       updateDebug();
@@ -3344,7 +2760,7 @@
         }
         setStatus('正在规划公交换乘方案…');
         return runTransfer(origin, dest).then(function (result) {
-          var lineNames = collectPlanLineNames(result.plans);
+          var lineNames = routeParser.collectPlanLineNames(result.plans);
           // 本阶段不收集途经站（t6 数据源留给下一步「选线查 POI」）；只记录上下文供诊断
           state.lastQuery = {
             city: result.city,
@@ -3696,13 +3112,13 @@
   window.__metroPoiDebug = {
     state: state,
     buildStations: buildStations,
-    locateStationIndex: locateStationIndex,
-    segmentSliceStations: segmentSliceStations,
-    segmentArcSliceStations: segmentArcSliceStations,
+    locateStationIndex: routeParser.locateStationIndex,
+    segmentSliceStations: routeParser.segmentSliceStations,
+    segmentArcSliceStations: routeParser.segmentArcSliceStations,
     distanceMeters: travelTime.distanceMeters,
     pathCumulative: travelTime.pathCumulative,
     projectPointOnPath: travelTime.projectPointOnPath,
-    stationKind: stationKind,
+    stationKind: routeParser.stationKind,
     focusStation: focusStation,
     openStationInfo: openStationInfo,
     searchPoisNearStation: searchPoisNearStation,
@@ -3725,7 +3141,7 @@
     mergePoiShops: poiStore.merge,
     extractPois: extractPois,
     walkMinutesForDistance: travelTime.walkMinutesForDistance,
-    buildSegmentTimeline: buildSegmentTimeline,
+    buildSegmentTimeline: routeParser.buildSegmentTimeline,
     computeStationToB: computeStationToB,
     applyShopTimes: applyShopTimes,
     shopTimeText: shopTimeText,
@@ -3738,17 +3154,17 @@
     updateShopCardActions: updateShopCardActions,
     cityNameFromDistrict: cityNameFromDistrict,
     cityFromTip: cityFromTip,
-    planSegments: planSegments,
-    segmentMode: segmentMode,
-    segmentLineName: segmentLineName,
-    segmentStations: segmentStations,
-    segmentPathPoints: segmentPathPoints,
-    planLineNames: planLineNames,
-    collectPlanLineNames: collectPlanLineNames,
+    planSegments: routeParser.planSegments,
+    segmentMode: routeParser.segmentMode,
+    segmentLineName: routeParser.segmentLineName,
+    segmentStations: routeParser.segmentStations,
+    segmentPathPoints: routeParser.segmentPathPoints,
+    planLineNames: routeParser.planLineNames,
+    collectPlanLineNames: routeParser.collectPlanLineNames,
     lineNameCandidates: lineNameCandidates,
     lineNameKey: lineNameKey,
     poiHasLine: poiHasLine,
-    sortStationsByRoute: sortStationsByRoute,
+    sortStationsByRoute: routeParser.sortStationsByRoute,
     buildRouteContext: buildRouteContext,
     defaultRouteContext: defaultRouteContext,
     loadLineStations: loadLineStations,
@@ -3772,8 +3188,8 @@
     updateSummary: updateSummary,
     planMetaParts: planMetaParts,
     clearOverlays: clearOverlays,
-    planPaths: planPaths,
-    normalizePath: normalizePath,
+    planPaths: routeParser.planPaths,
+    normalizePath: routeParser.normalizePath,
     drawRoutes: drawRoutes,
     endpointMarker: endpointMarker,
     drawStationMarkers: drawStationMarkers,
