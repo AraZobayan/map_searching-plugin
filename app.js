@@ -24,9 +24,7 @@
   // setFitView 的留白：上、右、下、左
   var FIT_PADDING = [40, 60, 40, 40];
   var ROLE_LABEL = { transfer: '换乘站', stop: '上下车站', via: '途经站' };
-  var POI_CATEGORIES = ['酒店', '旅馆', '超市', '按摩', '美食'];
-  var POI_TYPE_CODES = { 酒店: '100000', 旅馆: '100000', 超市: '060400', 按摩: '090000', 美食: '050000' };
-  var POI_CATEGORY_CLASS = { 酒店: 'hotel', 旅馆: 'inn', 超市: 'market', 按摩: 'massage', 美食: 'food' };
+  var poiCategories = window.MetroPoiCategories;
 
   var state = {
     AMap: null,
@@ -56,7 +54,7 @@
     poiActive: false,     // 是否已进入「查周边」阶段（画整条线）
     poiDrawerOpen: false, // 「查周边」抽屉是否展开（入口在结果面板顶部常驻）
     poiLoading: false,    // 正在查周边
-    poiCategories: ['酒店'], // 选中的品类，默认只勾酒店
+    poiCategory: poiCategories.items[0].name,
     poiRadius: 800,       // 直线半径（米）
     poiStations: [],      // 整条线的全部站点（POI 阶段）
     poiQueried: {},       // 已查过的站点 key
@@ -68,7 +66,7 @@
     poiLineOverlays: [],  // 整条线叠加层（线 + 站点）
     poiQueryToken: 0,
     shopCardShop: null,   // 当前详情卡对应的店
-    shopCardCopyText: '', // 「复制店名」的内容（城市 + 店名）
+    shopCardCopyText: '', // 「复制名称」的内容（城市 + 地点名称）
   };
 
   var els = {};
@@ -1058,37 +1056,18 @@
     return station.key || routeParser.stationKeys(station)[0];
   }
 
-  function poiCategoryClass(category) {
-    return POI_CATEGORY_CLASS[category] || 'other';
+  function renderPoiCategories() {
+    if (!els.poiCategories) return;
+    els.poiCategories.innerHTML = poiCategories.items.map(function (item) {
+      var name = escapeHtml(item.name);
+      var checked = item.name === state.poiCategory ? ' checked' : '';
+      return '<label><input type="radio" name="poi-category" value="' + name + '"' + checked +
+        '><span>' + name + '</span></label>';
+    }).join('');
   }
 
-  function poiTypeCodes(categories) {
-    var codes = [];
-    (categories || []).forEach(function (category) {
-      var code = POI_TYPE_CODES[category];
-      if (code && codes.indexOf(code) < 0) codes.push(code);
-    });
-    return codes.join('|');
-  }
-
-  function classifyPoi(poi, categories) {
-    var text = String((poi.type || '') + ' ' + (poi.name || '') + ' ' + (poi.typecode || ''));
-    var rules = [
-      ['旅馆', /旅馆|招待所|青年旅舍|民宿/],
-      ['酒店', /酒店|宾馆|饭店|住宿/],
-      ['超市', /超市|便利店|购物中心|商场|生鲜/],
-      ['按摩', /按摩|足疗|推拿|养生|spa/i],
-      ['美食', /餐饮|美食|餐厅|小吃|快餐|火锅|咖啡|茶|烧烤/],
-    ];
-    for (var i = 0; i < rules.length; i += 1) {
-      if (categories.indexOf(rules[i][0]) >= 0 && rules[i][1].test(text)) return rules[i][0];
-    }
-    return categories[0] || '其他';
-  }
-
-  function poiCacheKey(city, station, categories, radius) {
-    var stationKey = station.id || (station.lng.toFixed(6) + ',' + station.lat.toFixed(6));
-    return [city || '', stationKey, categories.slice().sort().join('+'), radius].join('|');
+  function poiCacheKey(city, station, category, radius) {
+    return [city || '', poiStationKey(station), category, radius].join('|');
   }
 
   function poiBizExt(poi) {
@@ -1147,7 +1126,7 @@
       encodeURIComponent(city || '') + '&keyword=' + encodeURIComponent(name || '');
   }
 
-  function extractPois(result, station, categories) {
+  function extractPois(result, station) {
     var pois = result && result.poiList && result.poiList.pois;
     var list = [];
     toArrayLike(pois).forEach(function (poi) {
@@ -1162,8 +1141,8 @@
         id: normalizePoiText(poi.id) || JSON.stringify([name, address, lng.toFixed(6), lat.toFixed(6)]),
         name: name || '未命名地点',
         type: poi.type || '',
-        typecode: poi.typecode || '',
-        category: classifyPoi(poi, categories),
+        typecode: poi.typecode || poi.typeCode || '',
+        category: poiCategories.classify(poi),
         lng: lng,
         lat: lat,
         distance: travelTime.distanceMeters([station.lng, station.lat], [lng, lat]),
@@ -1182,24 +1161,16 @@
     return list;
   }
 
-  // 每站一次周边搜索；关键词用「|」合并品类，失败再退回 types 参数
-  function searchPoisNearStation(station, categories, radius, city) {
+  // 一个品类可能对应多个高德类型码，合并为一次按类型搜索。
+  function searchPoisNearStation(station, category, radius, city) {
     return new Promise(function (resolve) {
       var AMap = state.AMap;
       var token = state.poiQueryToken;
-      var PlaceSearchCtor = AMap.PlaceSearch;
-      if (!PlaceSearchCtor) {
-        resolve({ status: 'unsupported', info: 'AMap.PlaceSearch 不存在', pois: [] });
+      var type = poiCategories.typeCodes(category);
+      if (!type || !AMap.PlaceSearch) {
+        resolve({ status: 'unsupported', info: type ? 'AMap.PlaceSearch 不存在' : '未知品类', pois: [] });
         return;
       }
-      var search;
-      try {
-        search = new PlaceSearchCtor({ city: city || '', pageSize: 50, extensions: 'all' });
-      } catch (err) {
-        resolve({ status: 'error', info: messageOf(err), pois: [] });
-        return;
-      }
-      var center = new AMap.LngLat(station.lng, station.lat);
       var settled = false;
       function finish(value) {
         if (settled) return;
@@ -1211,58 +1182,35 @@
         finish({ status: 'timeout', info: '周边搜索超时', pois: [] });
       }, 10000);
 
-      function request(keyword, useTypes) {
-        if (settled) return;
-        if (useTypes) {
-          if (typeof search.setType !== 'function') {
-            finish({ status: 'unsupported', info: 'PlaceSearch 没有 setType 方法', pois: [] });
-            return;
-          }
-          try {
-            search.setType(poiTypeCodes(categories));
-          } catch (err) {
-            finish({ status: 'error', info: messageOf(err), pois: [] });
-            return;
-          }
-        }
+      try {
+        var search = new AMap.PlaceSearch({ city: city || '', type: type, pageSize: 50, extensions: 'all' });
+        var center = new AMap.LngLat(station.lng, station.lat);
         state.debug.poiRequests = (state.debug.poiRequests || 0) + 1;
-        search.searchNearBy(keyword, center, radius, function (status, result) {
+        search.searchNearBy('', center, radius, function (status, result) {
           if (settled) return;
           if (token !== state.poiQueryToken) {
             finish({ status: 'cancelled', pois: [] });
             return;
           }
           var info = typeof result === 'string' ? result : (result && result.info) || '';
-          if (status !== 'complete' && status !== 'no_data') {
+          if (status !== 'complete') {
             finish({ status: status, info: info, pois: [] });
             return;
           }
-          var pois = extractPois(result, station, categories);
-          if (pois.length) {
-            finish({ status: status, info: info, pois: pois });
-            return;
-          }
-          if (!useTypes) {
-            try { request('', true); } catch (err) {
-              finish({ status: 'error', info: messageOf(err), pois: [] });
-            }
-            return;
-          }
-          finish({ status: status, info: info, pois: [] });
+          var pois = extractPois(result, station).filter(function (poi) {
+            return poi.category === category;
+          });
+          finish({ status: status, info: info, pois: pois });
         });
-      }
-
-      try {
-        request(categories.join('|'), false);
       } catch (err) {
         finish({ status: 'error', info: messageOf(err), pois: [] });
       }
     });
   }
 
-  function ensurePoiForStation(station, categories, radius, city) {
+  function ensurePoiForStation(station, category, radius, city) {
     var token = state.poiQueryToken;
-    var cacheKey = poiCacheKey(city, station, categories, radius);
+    var cacheKey = poiCacheKey(city, station, category, radius);
     var stationKey = poiStationKey(station);
     if (state.poiCache[cacheKey]) {
       state.debug.poiCacheHits = (state.debug.poiCacheHits || 0) + 1;
@@ -1270,7 +1218,7 @@
       poiStore.merge(state.poiCache[cacheKey].pois, station);
       return Promise.resolve(state.poiCache[cacheKey]);
     }
-    return searchPoisNearStation(station, categories, radius, city).then(function (result) {
+    return searchPoisNearStation(station, category, radius, city).then(function (result) {
       if (token !== state.poiQueryToken) return result;
       if (result.status === 'complete' || result.status === 'no_data') {
         state.poiCache[cacheKey] = result;
@@ -1683,7 +1631,7 @@
         ok = false;
       }
       document.body.removeChild(area);
-      reset(ok ? '已复制' : '复制失败，请长按店名');
+      reset(ok ? '已复制' : '复制失败，请长按名称');
     };
     if (!text) {
       reset('没有可复制内容');
@@ -1767,7 +1715,7 @@
     state.poiOverlays = [];
     Object.keys(state.poiShops).forEach(function (id) {
       var shop = state.poiShops[id];
-      var categoryClass = poiCategoryClass(shop.category);
+      var categoryClass = poiCategories.markerClass(shop.category);
       try {
         var marker = new state.AMap.Marker({
           position: [shop.lng, shop.lat],
@@ -1869,7 +1817,7 @@
   function resetPoiResults() {
     state.poiFailures.clear();
     clearPoiNotice();
-    if (state.poiLoading) setStatus('');
+    setStatus('');
     closeShopCard();
     removeOverlayList(state.poiOverlays);
     state.poiOverlays = [];
@@ -1926,11 +1874,7 @@
   function runPoiQueryForStations(stations) {
     if (state.poiLoading) return;
     if (state.selectedPlanIndex < 0) return;
-    var categories = state.poiCategories.slice();
-    if (!categories.length) {
-      showPoiNotice('请至少勾选一个品类。');
-      return;
-    }
+    var category = state.poiCategory;
     if (!stations || !stations.length) {
       showPoiNotice('没有可查询的站点。');
       return;
@@ -1954,7 +1898,7 @@
     stations.forEach(function (station) {
       chain = chain.then(function () {
         if (token !== state.poiQueryToken) return null;
-        return ensurePoiForStation(station, categories, radius, city).catch(function (err) {
+        return ensurePoiForStation(station, category, radius, city).catch(function (err) {
           return { status: 'error', info: messageOf(err) };
         }).then(function (result) {
           if (token !== state.poiQueryToken) return;
@@ -2900,15 +2844,12 @@
       });
     }
     if (els.poiCategories) {
-      els.poiCategories.addEventListener('change', function () {
-        var checked = [];
-        var boxes = els.poiCategories.querySelectorAll('input[type="checkbox"]');
-        for (var i = 0; i < boxes.length; i += 1) {
-          if (boxes[i].checked) checked.push(boxes[i].value);
-        }
-        state.poiCategories = checked;
-        clearPoiNotice();
+      els.poiCategories.addEventListener('change', function (event) {
+        var input = event.target;
+        if (!input.checked || input.value === state.poiCategory) return;
+        state.poiCategory = input.value;
         if (state.poiActive) resetPoiResults();
+        else clearPoiNotice();
       });
     }
     if (els.poiRadius) {
@@ -2937,7 +2878,14 @@
           if (state.map) state.map.resize();
         }
         renderPoiPanel();
-        if (state.poiDrawerOpen && els.result) els.result.scrollTop = 0;
+        // 展开时让筛选区紧贴固定的方案摘要，收起时回到路线图例。
+        if (els.result) {
+          els.result.scrollTop = 0;
+          if (state.poiDrawerOpen && els.poiPanel && els.resultSummary) {
+            var header = els.resultSummary.parentElement;
+            els.result.scrollTop = els.poiPanel.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+          }
+        }
       });
     }
     if (els.poiList) {
@@ -2958,7 +2906,7 @@
     }
     if (els.shopCardCopy) {
       els.shopCardCopy.addEventListener('click', function () {
-        copyTextWithFallback(state.shopCardCopyText, els.shopCardCopy, '复制店名');
+        copyTextWithFallback(state.shopCardCopyText, els.shopCardCopy, '复制名称');
       });
     }
     document.addEventListener('keydown', function (event) {
@@ -3112,6 +3060,7 @@
       errorText: $('error-text'),
     };
     resetDebug();
+    renderPoiCategories();
     resetPoiState();
     bindEvents();
 
@@ -3190,9 +3139,9 @@
     renderPoiPanel: renderPoiPanel,
     resetPoiState: resetPoiState,
     resetPoiResults: resetPoiResults,
-    classifyPoi: classifyPoi,
+    classifyPoi: poiCategories.classify,
     poiCacheKey: poiCacheKey,
-    poiTypeCodes: poiTypeCodes,
+    poiTypeCodes: poiCategories.typeCodes,
     mergePoiShops: poiStore.merge,
     extractPois: extractPois,
     walkMinutesForDistance: travelTime.walkMinutesForDistance,

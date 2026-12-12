@@ -100,6 +100,7 @@
   .result-head {
     position: sticky;
     top: 0;
+    z-index: 1;
     display: flex;
     align-items: flex-start;
     gap: 8px;
@@ -248,9 +249,28 @@
   .poi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .poi-title { font-size: 13px; font-weight: 600; }
   .poi-stats { color: #6b7280; font-size: 12px; }
-  .poi-categories { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; font-size: 13px; }
-  .poi-categories label { display: flex; align-items: center; gap: 4px; min-height: 44px; }
-  .poi-categories input { width: 18px; height: 18px; }
+  .poi-categories {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin: 8px 0;
+    font-size: 14px;
+  }
+  .poi-categories label { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .poi-categories input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .poi-categories span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    color: #374151;
+    border: 1px solid #d1d5db;
+    border-radius: 8px;
+  }
+  .poi-categories input:checked + span { color: #047857; border-color: #059669; background: #ecfdf5; font-weight: 600; }
+  .poi-categories input:checked + span::before { content: '✓'; }
+  .poi-categories input:focus-visible + span { outline: 2px solid #2563eb; outline-offset: 1px; }
   .poi-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; }
   .poi-controls select {
     min-height: 44px;
@@ -261,6 +281,7 @@
     font-size: 14px;
   }
   #poi-query-btn {
+    flex: 1;
     min-height: 44px;
     padding: 0 16px;
     border: 0;
@@ -321,7 +342,11 @@
     box-shadow: 0 1px 4px rgba(0, 0, 0, .45);
   }
   .shop-hotel .shop-dot { background: #7c3aed; }
-  .shop-inn .shop-dot { background: #0891b2; }
+  .shop-bakery .shop-dot { background: #c2410c; }
+  .shop-drink .shop-dot { background: #92400e; }
+  .shop-pharmacy .shop-dot { background: #0f766e; }
+  .shop-laundry .shop-dot { background: #4f46e5; }
+  .shop-mall .shop-dot { background: #be123c; }
   .shop-market .shop-dot { background: #059669; }
   .shop-massage .shop-dot { background: #d97706; }
   .shop-food .shop-dot { background: #db2777; }
@@ -557,13 +582,7 @@
           <span class="poi-title">查周边</span>
           <span class="poi-stats" id="poi-stats"></span>
         </div>
-        <div class="poi-categories" id="poi-categories">
-          <label><input type="checkbox" value="酒店" checked />酒店</label>
-          <label><input type="checkbox" value="旅馆" />旅馆</label>
-          <label><input type="checkbox" value="超市" />超市</label>
-          <label><input type="checkbox" value="按摩" />按摩</label>
-          <label><input type="checkbox" value="美食" />美食</label>
-        </div>
+        <div class="poi-categories" id="poi-categories" role="radiogroup" aria-label="地点品类"></div>
         <div class="poi-controls">
           <label>半径
             <select id="poi-radius">
@@ -617,7 +636,7 @@
 
   <dialog id="shop-picker" aria-labelledby="shop-picker-title">
     <div class="shop-card-head">
-      <h2 id="shop-picker-title">选择此处的店铺</h2>
+      <h2 id="shop-picker-title">选择此处的地点</h2>
       <form method="dialog"><button type="submit">关闭</button></form>
     </div>
     <div class="shop-picker-options"></div>
@@ -636,7 +655,7 @@
       <div id="shop-card-rows" class="shop-rows"></div>
       <div class="shop-card-actions">
         <a id="shop-card-ctrip" class="shop-card-ctrip" href="#" target="_blank" rel="noopener noreferrer">在携程搜这家</a>
-        <button id="shop-card-copy" class="shop-card-copy" type="button">复制店名</button>
+        <button id="shop-card-copy" class="shop-card-copy" type="button">复制名称</button>
       </div>
     </section>
   </div>
@@ -646,6 +665,7 @@
   <script src="./travel-time.js"></script>
   <script src="./route-stations.js"></script>
   <script src="./poi-store.js"></script>
+  <script src="./poi-categories.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

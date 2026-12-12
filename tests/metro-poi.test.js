@@ -25,7 +25,6 @@ function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
       getLat() { return this.lat; }
     },
     PlaceSearch: class {
-      setType() {}
       searchNearBy(keyword, center, radius, callback) { requests.push(callback); }
     },
   };
@@ -47,6 +46,114 @@ const b = stop('B', 120.02);
 const c = stop('C', 120.02, 30.001);
 const end = stop('D', 120, 30.001);
 
+test('九类地点优先按编码识别，缺码时区分高德类型文字和名称', () => {
+  const { app } = loadApp();
+  const examples = [
+    ['住宿', '100105', '住宿服务;宾馆酒店;经济型连锁酒店'],
+    ['住宿', '100201', '住宿服务;旅馆招待所;青年旅舍'],
+    ['美食', '050101', '餐饮服务;中餐厅;中餐厅'],
+    ['超市', '060401', '购物服务;超级市场;家乐福'],
+    ['按摩', '071400', '生活服务;洗浴推拿场所;洗浴推拿场所'],
+    ['超市', '060201', '购物服务;便民商店/便利店;7-ELEVEn便利店'],
+    ['咖啡茶饮', '050501', '餐饮服务;咖啡厅;星巴克咖啡'],
+    ['咖啡茶饮', '050600', '餐饮服务;茶艺馆;茶艺馆'],
+    ['咖啡茶饮', '050700', '餐饮服务;冷饮店;冷饮店'],
+    ['药店', '090601', '医疗保健服务;医药保健销售店;药房'],
+    ['洗衣', '071500', '生活服务;洗衣店;洗衣店'],
+    ['商场', '060101', '购物服务;商场;购物中心'],
+    ['面包烘焙', '050800', '餐饮服务;糕饼店;糕饼店'],
+  ];
+  for (const [name, typecode, type] of examples) {
+    assert.equal(app.classifyPoi({ typecode, type: '住宿服务', name: '江南饭店' }), name);
+    assert.equal(app.classifyPoi({ type, name: '江畔酒店' }), name);
+  }
+  assert.equal(app.classifyPoi({ name: '江畔酒店中餐厅' }), '美食');
+  assert.equal(app.classifyPoi({ name: '自助洗衣' }), '洗衣');
+  assert.equal(app.classifyPoi({ name: '西湖景区便利店' }), '超市');
+  assert.equal(app.classifyPoi({ name: '江滨公园', typecode: '110100' }), '其他');
+  assert.equal(app.classifyPoi({ type: '生活服务', name: '某某服务部' }), '其他');
+});
+
+test('面包烘焙覆盖糕饼和蛋糕店，普通甜品与明确的餐厅仍归美食', () => {
+  const { app } = loadApp();
+  for (const name of ['晨光面包店', '阿芳蛋糕', '江南糕点铺', '湖滨烘焙', 'Sun Bakery']) {
+    assert.equal(app.classifyPoi({ name }), '面包烘焙');
+  }
+  assert.equal(app.classifyPoi({ typecode: '050000|050800', name: '知味坊' }), '面包烘焙');
+  assert.equal(app.classifyPoi({ typecode: '050900', name: '鲜奶蛋糕店' }), '面包烘焙');
+  assert.equal(app.classifyPoi({ type: '餐饮服务;甜品店', name: '小麦面包' }), '面包烘焙');
+  assert.equal(app.classifyPoi({ typecode: '050900', name: '糖水铺' }), '美食');
+  assert.equal(app.classifyPoi({ typecode: '050101', name: '面包树餐厅' }), '美食');
+});
+
+test('单选后手动查询，过滤其他品类，切回同站同半径时复用缓存', async () => {
+  const els = {};
+  for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
+    'poi-categories', 'poi-query-btn', 'poi-radius', 'status']) {
+    els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; } };
+  }
+  const { app } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
+  const s = app.state;
+  s.selectedPlanIndex = 0;
+  s.stations = [a];
+  s.poiActive = true;
+  const calls = [];
+  s.AMap.PlaceSearch = class {
+    constructor(options) { this.type = options.type; }
+    searchNearBy(keyword, center, radius, callback) {
+      calls.push([this.type, radius]);
+      callback('complete', { poiList: { pois: [
+        { id: 'hotel', name: '江南酒店', typecode: '100100', location: center },
+        { id: 'food', name: '江南酒店餐厅', typecode: '050101', location: center },
+        { id: 'drink', name: '咖啡店', typecode: '050500', location: center },
+        { id: 'market', name: '生鲜超市', typecode: '060400', location: center },
+        { id: 'small', name: '生活超市', typecode: '060200', location: center },
+        { id: 'small', name: '生活超市', typecode: '060400', location: center },
+        { id: 'bread', name: '烘焙坊', type: '餐饮服务;糕饼店;糕饼店', location: center },
+        { id: 'cake', name: '鲜奶蛋糕店', typecode: '050900', location: center },
+        { id: 'dessert', name: '糖水铺', typecode: '050900', location: center },
+        { id: 'unknown', name: '某某服务部', location: center },
+      ] } });
+    }
+  };
+  const grid = els['poi-categories'];
+  assert.deepEqual(Array.from(grid.innerHTML.matchAll(/type="radio" name="poi-category" value="([^"]+)"/g), match => match[1]),
+    ['住宿', '美食', '超市', '按摩', '咖啡茶饮', '药店', '洗衣', '商场', '面包烘焙']);
+  assert.equal(s.poiCategory, '住宿');
+  function select(value) { grid.change({ target: { checked: true, value } }); }
+  async function query(...expected) {
+    els['poi-query-btn'].click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(Object.keys(s.poiShops), expected);
+  }
+  await query('hotel');
+  select('美食');
+  assert.equal(calls.length, 1);
+  assert.equal(els.status.textContent, '');
+  assert.equal(Object.keys(s.poiShops).length, 0);
+  await query('food', 'dessert');
+  select('咖啡茶饮');
+  await query('drink');
+  select('超市');
+  await query('market', 'small');
+  select('面包烘焙');
+  await query('bread', 'cake');
+  assert.match(els.status.textContent, /2 家店/);
+  select('超市');
+  await query('market', 'small');
+  assert.equal(s.debug.poiCacheHits, 1);
+  select('住宿');
+  await query('hotel');
+  assert.equal(s.debug.poiCacheHits, 1);
+  els['poi-radius'].value = '2000';
+  els['poi-radius'].change();
+  await query('hotel');
+  assert.deepEqual(calls, [
+    ['100000', 800], ['050000', 800], ['050500|050600|050700', 800],
+    ['060400|060200', 800], ['050800|050900', 800], ['100000', 2000],
+  ]);
+});
+
 test('同店异号或无编号且坐标偏移时，缓存重放和重绘后仅保留一个标记', async () => {
   const { app, requests } = loadApp();
   const markers = new Set();
@@ -54,7 +161,7 @@ test('同店异号或无编号且坐标偏移时，缓存重放和重绘后仅�
   app.state.map = { add(marker) { markers.add(marker); }, remove(list) { list.forEach(m => markers.delete(m)); } };
   const hotel = { name: '江畔酒店（会展店）', address: '展览路８号', location: [120.001, 30], id: 'first' };
   async function load(station, raw) {
-    const pending = app.ensurePoiForStation(station, ['酒店'], 800, '杭州市');
+    const pending = app.ensurePoiForStation(station, '住宿', 800, '杭州市');
     requests.shift()('complete', { poiList: { pois: [raw] } });
     await pending;
   }
@@ -62,7 +169,7 @@ test('同店异号或无编号且坐标偏移时，缓存重放和重绘后仅�
   app.renderPoiMarkers();
   await load(b, { ...hotel, id: 'second', name: '江畔酒店(会展店)', address: '展览路8号', location: [120.019, 30] });
   await load(c, { ...hotel, id: '', location: [120.018, 30] });
-  await app.ensurePoiForStation(b, ['酒店'], 800, '杭州市');
+  await app.ensurePoiForStation(b, '住宿', 800, '杭州市');
   app.renderPoiMarkers();
   assert.equal(markers.size, 1);
   const [shop] = Object.values(app.state.poiShops);
@@ -80,7 +187,7 @@ test('同址不同名、同名不同门牌及没有地址的不同编号各自�
     ['江畔酒店', '展览路8号'], ['江畔餐厅', '展览路8号'], ['江畔酒店', '展览路18号'],
     ['江畔酒店', ''], ['江畔酒店', ''],
   ].map(([name, address], i) => ({ id: String(i), name, address, location: [120, 30] }));
-  app.mergePoiShops(app.extractPois({ poiList: { pois: rows } }, a, ['酒店', '美食']), a);
+  app.mergePoiShops(app.extractPois({ poiList: { pois: rows } }, a), a);
   assert.equal(Object.keys(app.state.poiShops).length, 5);
 });
 
@@ -90,7 +197,7 @@ test('后续结果补全地址后合并两个已显示的记录，保留首个�
   const address = '展览路8号';
   function hit(station, fields) {
     const row = { name, location: [station.lng, station.lat], ...fields };
-    app.mergePoiShops(app.extractPois({ poiList: { pois: [row] } }, station, ['酒店']), station);
+    app.mergePoiShops(app.extractPois({ poiList: { pois: [row] } }, station), station);
   }
   hit(a, { id: [], address });
   hit(b, { id: 'second', tel: '12345' });
@@ -215,9 +322,9 @@ test('同店保留最近站和最快通勤站，加载顺序不影响总时间',
 test('改筛选和切换方案后到达的旧响应不会恢复店铺或已查标记', async () => {
   const { app, requests } = loadApp();
   for (const reset of [app.resetPoiResults, app.resetPoiState]) {
-    const pending = app.ensurePoiForStation(a, ['酒店'], 800, '本市');
+    const pending = app.ensurePoiForStation(a, '住宿', 800, '本市');
     reset();
-    requests.shift()('complete', { poiList: { pois: [{ id: 'old', location: [120, 30] }] } });
+    requests.shift()('complete', { poiList: { pois: [{ id: 'old', typecode: '100100', location: [120, 30] }] } });
     await pending;
     assert.equal(Object.keys(app.state.poiShops).length, 0);
     assert.equal(app.state.poiQueried[a.key], undefined);
@@ -226,13 +333,12 @@ test('改筛选和切换方案后到达的旧响应不会恢复店铺或已查�
 
 test('查询失败可重试，明确无结果可复用', async () => {
   const { app, requests } = loadApp();
-  const query = () => app.ensurePoiForStation(a, ['酒店'], 800, '本市');
+  const query = () => app.ensurePoiForStation(a, '住宿', 800, '本市');
   let pending = query();
   requests.shift()('error', 'NETWORK_ERROR');
   await pending;
   assert.equal(app.state.poiQueried[a.key], undefined);
   pending = query();
-  requests.shift()('no_data', {});
   requests.shift()('no_data', {});
   await pending;
   assert.equal(app.state.poiQueried[a.key], true);
@@ -286,7 +392,7 @@ test('提示旁的按钮只重试失败站，部分成功后缩小重试范围',
       const station = stations.find(station => station.lng === center.lng);
       calls.push(station.name);
       if (failures.includes(station.name)) callback('error', 'NETWORK_ERROR');
-      else callback('complete', { poiList: { pois: [{ id: station.id, location: center }] } });
+      else callback('complete', { poiList: { pois: [{ id: station.id, typecode: '100100', location: center }] } });
     }
   };
   s.selectedPlanIndex = 0;
