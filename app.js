@@ -66,7 +66,6 @@
     poiLineOverlays: [],  // 整条线叠加层（线 + 站点）
     poiQueryToken: 0,
     shopCardShop: null,   // 当前详情卡对应的店
-    shopCardCopyText: '', // 「复制名称」的内容（城市 + 地点名称）
   };
 
   var els = {};
@@ -1121,11 +1120,6 @@
     return normalizePoiText(raw);
   }
 
-  function buildCtripUrl(city, name) {
-    return 'https://m.ctrip.com/webapp/hotel/hotellist?cityName=' +
-      encodeURIComponent(city || '') + '&keyword=' + encodeURIComponent(name || '');
-  }
-
   function extractPois(result, station) {
     var pois = result && result.poiList && result.poiList.pois;
     var list = [];
@@ -1544,15 +1538,28 @@
     return request;
   }
 
+  // 切店或再次复制后，旧的剪贴板回调和提示计时器都应失效。
+  var shopCopyToken = 0;
+
+  function resetCopyLabels() {
+    if (els.shopCardCopy) els.shopCardCopy.textContent = '复制店名';
+    if (els.shopCardCopyAddress) {
+      els.shopCardCopyAddress.textContent = els.shopCardCopyAddress.disabled ? '暂无地址' : '复制地址';
+    }
+  }
+
   function updateShopCardActions(shop) {
+    shopCopyToken += 1;
     var city = shop.cityName ||
       (state.lastQuery && (state.lastQuery.cityName || state.lastQuery.city)) || '';
-    state.shopCardCopyText = (city ? city + ' ' : '') + (shop.name || '');
-    if (els.shopCardCtrip) {
-      els.shopCardCtrip.href = buildCtripUrl(city, shop.name);
-      els.shopCardCtrip.target = '_blank';
-      els.shopCardCtrip.setAttribute('rel', 'noopener noreferrer');
+    if (els.shopCardCopy) {
+      els.shopCardCopy.value = (city ? city + ' ' : '') + (shop.name || '');
     }
+    if (els.shopCardCopyAddress) {
+      els.shopCardCopyAddress.value = shop.address || '';
+      els.shopCardCopyAddress.disabled = !els.shopCardCopyAddress.value.trim();
+    }
+    resetCopyLabels();
   }
 
   // 地图 SDK 在 touchend 时就可能打开弹层，随后的浏览器 click 会落到新按钮上。
@@ -1605,45 +1612,51 @@
   }
 
   function closeShopCard() {
+    shopCopyToken += 1;
     if (els.shopPicker && els.shopPicker.open) els.shopPicker.close();
     if (els.shopCard) els.shopCard.hidden = true;
     state.shopCardShop = null;
   }
 
-  function copyTextWithFallback(text, button, defaultLabel) {
-    var reset = function (label) {
-      if (!button) return;
-      button.textContent = label;
-      setTimeout(function () { button.textContent = defaultLabel; }, 1600);
-    };
-    var fallback = function () {
-      var area = document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', '');
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.appendChild(area);
+  function copyWithSelection(text) {
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    try {
       area.select();
-      var ok = false;
-      try {
-        ok = document.execCommand('copy');
-      } catch (err) {
-        ok = false;
-      }
+      return document.execCommand('copy');
+    } catch (err) {
+      return false;
+    } finally {
       document.body.removeChild(area);
-      reset(ok ? '已复制' : '复制失败，请长按名称');
-    };
-    if (!text) {
-      reset('没有可复制内容');
-      return;
     }
+  }
+
+  async function copyShopField(event) {
+    var button = event.currentTarget;
+    var text = button.value;
+    if (!state.shopCardShop || !text || button.disabled) return;
+    var token = ++shopCopyToken;
+    resetCopyLabels();
+    var copied = false;
     if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () {
-        reset('已复制');
-      }, fallback);
-    } else {
-      fallback();
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch (err) {
+        // 浏览器拒绝写入时，尝试复制选中的文本。
+      }
     }
+    if (token !== shopCopyToken) return;
+    if (!copied) copied = copyWithSelection(text);
+    var field = button === els.shopCardCopy ? '店名' : '地址';
+    button.textContent = copied ? '已复制' + field : '复制失败，请长按' + field;
+    setTimeout(function () {
+      if (token === shopCopyToken) resetCopyLabels();
+    }, 1600);
   }
 
   // 高德会把重叠热区的点击派给上层 Marker。按屏幕上的方块中心选店，
@@ -1851,7 +1864,6 @@
     state.poiDrawerOpen = false;
     state.poiLoading = false;
     closeShopCard();
-    state.shopCardCopyText = '';
     state.poiStations = [];
     state.poiQueried = {};
     poiStore.clear();
@@ -2904,11 +2916,8 @@
     if (els.shopCardBackdrop) {
       els.shopCardBackdrop.addEventListener('click', closeShopCard);
     }
-    if (els.shopCardCopy) {
-      els.shopCardCopy.addEventListener('click', function () {
-        copyTextWithFallback(state.shopCardCopyText, els.shopCardCopy, '复制名称');
-      });
-    }
+    if (els.shopCardCopy) els.shopCardCopy.addEventListener('click', copyShopField);
+    if (els.shopCardCopyAddress) els.shopCardCopyAddress.addEventListener('click', copyShopField);
     document.addEventListener('keydown', function (event) {
       if (event.key === 'Escape') closeShopCard();
     });
@@ -3048,8 +3057,8 @@
       shopCardRows: $('shop-card-rows'),
       shopCardClose: $('shop-card-close'),
       shopCardBackdrop: $('shop-card-backdrop'),
-      shopCardCtrip: $('shop-card-ctrip'),
       shopCardCopy: $('shop-card-copy'),
+      shopCardCopyAddress: $('shop-card-copy-address'),
       debugText: $('debug-text'),
       debugJson: $('debug-json'),
       debugCopy: $('debug-copy'),
@@ -3149,7 +3158,6 @@
     computeStationToB: computeStationToB,
     applyShopTimes: applyShopTimes,
     shopTimeText: shopTimeText,
-    buildCtripUrl: buildCtripUrl,
     formatPoiCost: formatPoiCost,
     openShopCard: openShopCard,
     closeShopCard: closeShopCard,

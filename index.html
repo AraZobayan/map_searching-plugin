@@ -419,30 +419,20 @@
   .shop-row-label { flex: 0 0 72px; color: #6b7280; }
   .shop-row-value { flex: 1 1 auto; min-width: 0; word-break: break-word; }
   .shop-row-value a { color: #1d4ed8; text-decoration: none; }
-  .shop-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-  .shop-card-ctrip {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 1 1 180px;
-    min-height: 44px;
-    border-radius: 10px;
-    background: #2563eb;
-    color: #fff;
-    font-size: 14px;
-    font-weight: 600;
-    text-decoration: none;
-  }
+  .shop-card-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
   .shop-card-copy {
-    flex: 0 0 auto;
     min-height: 44px;
-    padding: 0 14px;
+    padding: 4px 8px;
     border: 1px solid #d1d5db;
     border-radius: 10px;
     background: #fff;
     color: #374151;
     font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
   }
+  #shop-card-copy { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .shop-card-copy:disabled { background: #f3f4f6; color: #6b7280; cursor: default; }
 
   /* 路线调试信息：默认收起，排查「有站点没线」时点开 */
   .debug { margin: 8px 0 4px; border-top: 1px solid #f3f4f6; }
@@ -654,8 +644,8 @@
       <div id="shop-card-photos" class="shop-photos" hidden></div>
       <div id="shop-card-rows" class="shop-rows"></div>
       <div class="shop-card-actions">
-        <a id="shop-card-ctrip" class="shop-card-ctrip" href="#" target="_blank" rel="noopener noreferrer">在携程搜这家</a>
-        <button id="shop-card-copy" class="shop-card-copy" type="button">复制名称</button>
+        <button id="shop-card-copy" class="shop-card-copy" type="button" aria-live="polite">复制店名</button>
+        <button id="shop-card-copy-address" class="shop-card-copy" type="button" aria-live="polite">复制地址</button>
       </div>
     </section>
   </div>
