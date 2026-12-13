@@ -284,7 +284,16 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     return stations.sort(function (a, b) { return a.routePos - b.routePos; });
   }
 
-  // 在整条线有序站序列里定位一个站：先 id、再站名、最后坐标最近邻
+  // 仅在比对同一条线路的方案站和站表时使用。不同接口的站点编号可能完全不同。
+  function metroAlias(a, b) {
+    if (!a.name || !b.name || a.name === b.name) return false;
+    var suffix = /[(（]地铁站[)）]$/;
+    if (a.name.replace(suffix, '').trim() !== b.name.replace(suffix, '').trim()) return false;
+    if (!suffix.test(a.name) && !suffix.test(b.name)) return false;
+    return travelTime.distanceMeters([a.lng, a.lat], [b.lng, b.lat]) <= 300;
+  }
+
+  // 无折线时只用能确认的站点截取，不能把最近的相邻站当作上下车站。
   function locateStationIndex(sequence, target) {
     if (!sequence || !sequence.length || !target) return -1;
     var i;
@@ -293,23 +302,15 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
         if (sequence[i].id && String(sequence[i].id) === String(target.id)) return i;
       }
     }
-    if (target.name) {
-      for (i = 0; i < sequence.length; i += 1) {
-        if (sequence[i].name === target.name) return i;
-      }
-    }
-    var best = -1;
-    var bestDist = Infinity;
     for (i = 0; i < sequence.length; i += 1) {
-      var dx = sequence[i].lng - target.lng;
-      var dy = sequence[i].lat - target.lat;
-      var dist = dx * dx + dy * dy;
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = i;
+      if (sameStation(sequence[i], target)) return i;
+    }
+    if (target.name && target.name !== '未命名站点') {
+      for (i = 0; i < sequence.length; i += 1) {
+        if (sequence[i].name === target.name || metroAlias(sequence[i], target)) return i;
       }
     }
-    return best;
+    return -1;
   }
 
   // 截取一段 transit 在整条线站序列中的区间（含上下车站）
@@ -321,7 +322,7 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     }
     var onIndex = locateStationIndex(sequence, ends.on);
     var offIndex = locateStationIndex(sequence, ends.off);
-    if (onIndex < 0 || offIndex < 0) {
+    if (onIndex < 0 || offIndex < 0 || onIndex === offIndex) {
       return { stops: [], onIndex: onIndex, offIndex: offIndex, missing: true, ends: ends };
     }
     var start = Math.min(onIndex, offIndex);
@@ -329,6 +330,8 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     var stops = sequence.slice(start, end + 1);
     // 反向乘车：按行驶方向反转，保证段首是上车站、段尾是下车站
     if (offIndex < onIndex) stops = stops.slice().reverse();
+    stops[0] = ends.on;
+    stops[stops.length - 1] = ends.off;
     return {
       stops: stops,
       onIndex: onIndex,
@@ -339,14 +342,12 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     };
   }
 
-  function keptHasStation(kept, stop) {
-    return kept.some(function (item) {
-      return sameStation(item.stop, stop) ||
-        (item.stop.name && stop.name && item.stop.name === stop.name);
-    });
+  function matchesEndpoint(stop, endpoint) {
+    return sameStation(stop, endpoint) || metroAlias(stop, endpoint) ||
+      (stop.name && stop.name !== '未命名站点' && stop.name === endpoint.name);
   }
 
-  // 按折线里程截取一段 transit 的站：只保留 [s_on,s_off] 内且离折线 <=300m 的站
+  // 投影会把段外相邻站压到端点。只按里程筛选严格位于两端之间的途经站。
   function segmentArcSliceStations(segment, lineInfo) {
     var ends = segmentStations(segment);
     var sequence = lineInfo && lineInfo.stations ? lineInfo.stations : [];
@@ -399,31 +400,26 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     var kept = [];
     var dropped = [];
     sequence.forEach(function (stop) {
+      if (matchesEndpoint(stop, ends.on) || matchesEndpoint(stop, ends.off)) return;
       var projection = travelTime.projectPointOnPath([stop.lng, stop.lat], path, cumulative);
-      if (projection.distance > 300 || projection.s < low - 1 || projection.s > high + 1) {
+      if (projection.distance > 300 || projection.s <= low || projection.s >= high) {
         dropped.push(stop.name);
         return;
       }
-      kept.push({ stop: stop, s: projection.s, distance: projection.distance });
+      kept.push({ stop: stop, s: projection.s });
     });
 
-    // 上下车站必须出现在段首/段尾（线路站表里站名可能不同，用坐标投影兜底）
-    if (!keptHasStation(kept, ends.on)) {
-      kept.push({ stop: ends.on, s: onProjection.s, distance: onProjection.distance });
-    }
-    if (!keptHasStation(kept, ends.off)) {
-      kept.push({ stop: ends.off, s: offProjection.s, distance: offProjection.distance });
-    }
     kept.sort(function (a, b) {
       return onProjection.s <= offProjection.s ? a.s - b.s : b.s - a.s;
     });
 
-    var stops = [];
+    var stops = [ends.on];
     kept.forEach(function (item) {
       var last = stops[stops.length - 1];
       if (last && (sameStation(last, item.stop) || (last.name && last.name === item.stop.name))) return;
       stops.push(item.stop);
     });
+    stops.push(ends.off);
 
     return {
       method: 'arc',
@@ -440,24 +436,16 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     };
   }
 
-  // 合并所有方案的地铁/公交站点，按站点 id 或坐标去重，并标注角色
-  // lineStations: { 线路名: { stations: [{name,id,lng,lat}], ... } }，来自 LineSearch
-  function buildStations(plans, lineStations, debug) {
-    if (debug) {
-      debug.lastBuildPlanCount = (plans || []).length;
-      debug.segmentSlices = [];
-      debug.viaMissing = false;
-    }
+  // 每次建表使用独立索引。编号和坐标都指向首次见到的站点记录。
+  function createStationIndex() {
     var byKey = {};
-    var list = [];
-
-    function touch(stop, planIndex, segmentIndex, role) {
-      if (!stop) return null;
+    return function (stop, alias) {
       var keys = stationKeys(stop);
       var station = null;
       keys.forEach(function (key) {
         if (!station && byKey[key]) station = byKey[key];
       });
+      if (!station) station = alias;
       if (!station) {
         station = {
           key: keys[0],
@@ -473,17 +461,67 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
           planIndexes: [],
           lines: [],
         };
-        list.push(station);
       }
-      if (role) station.visits.push({ segmentIndex: segmentIndex, role: role });
-      // 两种键都指向同一个站，后续带 id 或不带 id 的记录都能合并
       keys.forEach(function (key) { byKey[key] = station; });
+      return station;
+    };
+  }
+
+  function addLine(station, lineName) {
+    if (lineName && station.lines.indexOf(lineName) < 0) station.lines.push(lineName);
+  }
+
+  // 优先沿用经过段的站点标识，显示顺序仍按各线路的整线站序。
+  function buildPoiStations(plan, lineStations, routeStations) {
+    var index = createStationIndex();
+    var ordered = new Set();
+    var passed = routeStations.map(function (stop) {
+      var station = index(stop);
+      station.board = !!stop.board;
+      station.alight = !!stop.alight;
+      station.transfer = !!stop.transfer;
+      station.via = !!stop.via;
+      (stop.lines || []).forEach(function (line) { addLine(station, line); });
+      return station;
+    });
+    planLineNames(plan).forEach(function (lineName) {
+      var info = lineStations[lineName];
+      toArrayLike(info && info.stations).forEach(function (raw) {
+        var stop = normalizeStop(raw);
+        if (!stop) return;
+        var alias = passed.find(function (item) {
+          return item.lines.includes(lineName) && metroAlias(item, stop);
+        });
+        var station = index(stop, alias);
+        addLine(station, lineName);
+        if (!station.board && !station.alight) station.via = true;
+        ordered.add(station);
+      });
+    });
+    passed.forEach(function (station) { ordered.add(station); });
+    return Array.from(ordered, function (station) {
+      station.planIndexes = [0];
+      return station;
+    });
+  }
+
+  // 合并方案中的地铁/公交站点，并标注每次乘车的角色。
+  function buildStations(plans, lineStations, debug) {
+    if (debug) {
+      debug.lastBuildPlanCount = (plans || []).length;
+      debug.segmentSlices = [];
+      debug.viaMissing = false;
+    }
+    var index = createStationIndex();
+    var list = [];
+
+    function touch(stop, planIndex, segmentIndex, role) {
+      if (!stop) return null;
+      var station = index(stop);
+      if (!station.planIndexes.length) list.push(station);
+      if (role) station.visits.push({ segmentIndex: segmentIndex, role: role });
       if (station.planIndexes.indexOf(planIndex) < 0) station.planIndexes.push(planIndex);
       return station;
-    }
-
-    function addLine(station, lineName) {
-      if (lineName && station.lines.indexOf(lineName) < 0) station.lines.push(lineName);
     }
 
     plans.forEach(function (plan, planIndex) {
@@ -525,13 +563,6 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
                 addLine(boardStation, lineName);
               }
             }
-            if (ends.off) {
-              var alightStation = touch(ends.off, planIndex, segmentIndex, 'off');
-              if (alightStation) {
-                alightStation.alight = true;
-                addLine(alightStation, lineName);
-              }
-            }
             if (previousOff && ends.on && sameStation(previousOff, ends.on)) {
               var transferStation2 = touch(ends.on, planIndex);
               if (transferStation2) transferStation2.transfer = true;
@@ -549,6 +580,11 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
                   addedLegacyVia = true;
                 }
               });
+            }
+            if (ends.off) {
+              var alightStation = touch(ends.off, planIndex, segmentIndex, 'off');
+              alightStation.alight = true;
+              addLine(alightStation, lineName);
             }
             previousOff = ends.off;
             if (debug && !addedLegacyVia) debug.viaMissing = true;
@@ -618,6 +654,7 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     segmentSliceStations: segmentSliceStations,
     segmentArcSliceStations: segmentArcSliceStations,
     buildStations: buildStations,
+    buildPoiStations: buildPoiStations,
     stationKind: stationKind,
     buildSegmentTimeline: buildSegmentTimeline,
   };

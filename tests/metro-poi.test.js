@@ -384,6 +384,33 @@ test('步行、地铁、步行分色绘制，缺少折线的段不会导致图�
   assert.equal(lines.at(-1).strokeColor, '#dc2626');
 });
 
+test('查周边只补灰色段外站点，加载单站和清理结果都不改变原有路线', async () => {
+  const { app, s, calls } = walkingQuery([walk([120, 30.001], [120, 30]), ride(a, b, 600)]);
+  const west = stop('西站', 119.8), east = stop('东站', 120.2);
+  s.lineStations = { '1号线': { source: 'StationSearch', stations: [east, a, west, b] } };
+  s.poiActive = false;
+  s.poiRadius = 800;
+  s.AMap.Polyline = class {};
+  s.AMap.Marker = class { constructor(options) { this.options = options; } on() {} };
+  app.drawRoutes(s.plans, end, b);
+  const original = s.overlays.slice();
+  assert.equal(original.length, 2);
+  await app.runPoiForKeys();
+  assert.deepEqual(s.overlays.filter(item => item instanceof s.AMap.Polyline), original);
+  const markers = s.overlays.filter(item => item instanceof s.AMap.Marker);
+  assert.deepEqual(Array.from(markers, item => item.options.title), ['东站', '西站']);
+  assert.ok(markers.every(item => item.options.content.includes('mk-line')));
+  assert.equal(s.poiQueried[west.key], undefined);
+  app.loadPoiForStationByKey(west.key);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(s.poiQueried[west.key], true);
+  assert.equal(calls.at(-1).center.lng, west.lng);
+  assert.equal(s.overlays.length, original.length + 2);
+  assert.equal(s.debug.drawErrors.length, 0);
+  app.resetPoiState();
+  assert.deepEqual(s.overlays, original);
+});
+
 test('折返经过首站附近，首站仍须走完原方案', () => {
   const { app } = loadApp();
   const plan = { segments: [ride(a, b, 600), ride(b, c, 600), ride(c, end, 600)] };
@@ -392,6 +419,194 @@ test('折返经过首站附近，首站仍须走完原方案', () => {
   assert.equal(times[b.key].minutes, 20);
   assert.equal(times[end.key].minutes, 0);
 });
+
+test('相邻段外站投影到端点时，正反向乘车、关键站和步行接驳均以方案首尾为准', async () => {
+  const x = stop('X', 119.999), y = stop('Y', 120.021), mid = stop('途中', 120.01);
+  const lines = { '1号线': { stations: [x, a, mid, b, y] } };
+  for (const [on, off] of [[a, b], [b, a]]) {
+    const trip = ride(on, off, 600);
+    trip.transit.path = [[120, 30], [120.02, 30]];
+    const { app, s } = walkingQuery([walk([on.lng, 29.99], [on.lng, 30]), trip]);
+    s.dest = off;
+    s.lineStations = lines;
+    s.stations = app.buildStations(s.plans, lines);
+    s.poiStations = app.buildPoiStationUniverse();
+    assert.deepEqual(Array.from(s.stations, item => item.name), [on.name, mid.name, off.name]);
+    assert.deepEqual(Array.from(s.stations, item => item.visits[0].role), ['on', 'via', 'off']);
+    assert.deepEqual(Array.from(s.debug.segmentSlices[0].dropped), ['X', 'Y']);
+    await app.runPoiForKeys();
+    assert.equal(s.poiWalkLegs[0].station.key, on.key);
+    assert.deepEqual(Object.keys(s.poiQueried).sort(), [a.key, b.key, mid.key].sort());
+    assert.equal(s.poiStations.length, 5);
+  }
+});
+
+test('线路站表坐标偏移或缺少首尾时，不会用相邻站替换方案上下车站', () => {
+  const { app } = loadApp();
+  const trip = ride(a, b, 600);
+  const mid = stop('中间站', 120.01);
+  const shifted = { stations: [stop('A', 120.0002), mid, stop('B', 120.0198)] };
+  for (const path of [trip.transit.path, []]) {
+    trip.transit.path = path;
+    const { stops } = app.segmentArcSliceStations(trip, shifted);
+    assert.deepEqual(Array.from(stops, item => item.lng), [a.lng, mid.lng, b.lng]);
+  }
+  const lines = { '1号线': { stations: [stop('X', 119.999), mid, stop('Y', 120.021)] } };
+  assert.deepEqual(Array.from(app.buildStations([{ segments: [trip] }], lines), item => item.name), ['A', 'B']);
+});
+
+test('换乘站在不同接口中缺少编号，列表、段外标点与周边查询均只保留一份', async () => {
+  const next = ride({ ...b, id: '' }, c, 300);
+  next.instruction = '乘坐2号线(上行)';
+  const { app, s, calls } = walkingQuery([ride(a, b, 300), next]);
+  const extra = stop('段外站', 120.04);
+  s.lineStations = {
+    '1号线': { stations: [a, { ...b, id: '' }, extra] },
+    '2号线': { stations: [b, c, { ...extra, id: '' }] },
+  };
+  s.stations = app.buildStations(s.plans, s.lineStations);
+  s.AMap.Polyline = class {};
+  s.poiActive = false;
+  app.ensurePoiStage();
+  assert.deepEqual(Array.from(s.poiStations, item => item.name), ['A', 'B', '段外站', 'C']);
+  const transfer = s.poiStations[1];
+  assert.equal(transfer.transfer, true);
+  assert.equal(transfer.key, b.key);
+  assert.deepEqual(Array.from(transfer.lines), ['1号线', '2号线']);
+  assert.equal(s.debug.poiFullLineStations, 1);
+  await app.runPoiForKeys();
+  assert.equal(s.poiQueried[transfer.key], true);
+  await app.runPoiQueryForStations([transfer]);
+  assert.equal(calls.length, 3);
+});
+
+test('同线凤起路与带地铁站后缀的站表记录相距约 253 米，仍只查方案下车站一次', async () => {
+  const off = { ...b, name: '凤起路' };
+  const alias = { ...stop('站表编号', 120.01737), name: '凤起路(地铁站)' };
+  const { app, s, calls } = walkingQuery([ride(a, off, 600)]);
+  s.dest = off;
+  s.lineStations = { '1号线': { stations: [a, alias] } };
+  s.stations = app.buildStations(s.plans, s.lineStations);
+  s.poiStations = app.buildPoiStationUniverse();
+  await app.runPoiForKeys();
+  assert.deepEqual(Array.from(s.stations, item => item.name), ['A', '凤起路']);
+  assert.deepEqual(Array.from(s.poiStations, item => item.key), [a.key, off.key]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].center.lng, off.lng);
+  const distant = { ...alias, lng: 120.06 };
+  s.lineStations['1号线'].stations = [a, distant];
+  assert.equal(app.buildPoiStationUniverse().length, 3);
+  s.plans[0].segments.push({ transit_mode: 'SUBWAY', instruction: '乘坐2号线(上行)' });
+  s.lineStations['2号线'] = { stations: [{ ...alias, id: '其他线路' }] };
+  assert.equal(app.buildPoiStationUniverse().length, 4);
+});
+
+test('线路查询失败后可重查，跨方案共享在途和成功的整线请求', async () => {
+  const { app } = loadApp();
+  let offline = true, calls = 0, finish;
+  app.state.AMap.LineSearch = class {
+    search(keyword, done) {
+      calls++;
+      const data = { lineInfo: [{ name: '1号线', stations: [a, b] }] };
+      if (offline) done('error', data);
+      else finish = () => done('complete', data);
+    }
+  };
+  const load = context => app.loadLineStations('本市', '本市', '1号线', context);
+  const first = {};
+  assert.equal((await load(first)).status, 'miss');
+  assert.deepEqual(Object.keys(app.state.lineCache), []);
+  offline = false;
+  const previous = calls;
+  const waiting = [load(first), load(first), load({})];
+  assert.equal(calls, previous + 1);
+  finish();
+  for (const info of await Promise.all(waiting)) assert.equal(info.stations.length, 2);
+  assert.equal((await load({})).source, 'LineSearch');
+  assert.equal(calls, previous + 1);
+});
+
+test('同一条线路的范围搜索仅复用于原方案，切换方案后重查对应路段', async () => {
+  const { app } = loadApp();
+  let calls = 0;
+  app.state.AMap.PlaceSearch = class {
+    search(keyword, done) { done('no_data', {}); }
+    searchInBounds(keyword, bounds, done) {
+      calls++;
+      const pois = bounds.map(place => ({ ...place, buslines: ['1号线'] }));
+      done('complete', { poiList: { pois } });
+    }
+  };
+  function load(plan, bounds) {
+    const context = app.buildRouteContext([plan]);
+    context.bounds = bounds;
+    return app.loadLineStations('本市', '本市', '1号线', context);
+  }
+  const first = { segments: [ride(a, b, 600)] };
+  const second = { segments: [ride(c, end, 600)] };
+  const [one, again] = await Promise.all([load(first, [a, b]), load(first, [a, b])]);
+  assert.equal(one, again);
+  assert.deepEqual(Array.from(one.stations, item => item.name), ['A', 'B']);
+  const other = await load(second, [c, end]);
+  assert.deepEqual(Array.from(other.stations, item => item.name), ['C', 'D']);
+  assert.equal(await load(first, [a, b]), one);
+  assert.equal(calls, 2);
+  assert.deepEqual(Object.keys(app.state.lineCache), []);
+});
+
+for (const step of ['地址补全', '地点坐标查询', '公交换乘规划']) {
+  test(step + '超时后恢复按钮，可立即重查且忽略上次迟到的回调', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const els = {};
+    for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text', 'notice']) {
+      els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; } };
+    }
+    const { app } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
+    const s = app.state;
+    const origin = { name: '起点', district: '杭州市', location: [120, 30] };
+    const dest = { name: '终点', district: '杭州市', location: [120.02, 30] };
+    els['origin-input'].value = origin.name;
+    els['dest-input'].value = dest.name;
+    s.tips.dest = dest;
+    if (step !== '地址补全') s.tips.origin = { ...origin, location: step === '地点坐标查询' ? null : origin.location };
+    let late, retry, transfers = 0;
+    s.autos.origin = { search(keyword, done) { late = () => done('complete', { tips: [origin] }); } };
+    s.AMap.PlaceSearch = class {
+      search(keyword, done) { late = () => done('complete', { poiList: { pois: [origin] } }); }
+    };
+    s.AMap.Transfer = class {
+      search(from, to, done) {
+        transfers++;
+        if (!late) late = () => done('error', 'NETWORK_ERROR');
+        else retry = () => done('no_data', {});
+      }
+    };
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const button = els['search-btn'];
+    button.click();
+    await flush();
+    t.mock.timers.tick(9999);
+    await flush();
+    assert.equal(button.disabled, true);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(button.disabled, false);
+    assert.equal(s.busy, false);
+    assert.match(els.notice.textContent, new RegExp(step + '超时'));
+    s.tips.origin = origin;
+    button.click();
+    await flush();
+    late();
+    await flush();
+    assert.equal(button.disabled, true);
+    assert.equal(els.notice.hidden, true);
+    assert.equal(transfers, step === '公交换乘规划' ? 2 : 1);
+    retry();
+    await flush();
+    assert.equal(button.disabled, false);
+    assert.match(els.notice.textContent, /没有返回公交/);
+  });
+}
 
 test('反向折线按乘车方向估算途经站，并计入后续步行', () => {
   const { app } = loadApp();
@@ -428,6 +643,8 @@ test('旧版公交段缺少折线时，从整线站序反向截取，并可用�
   assert.deepEqual(Array.from(stations, s => s.name), [b.name, via.name, a.name]);
   assert.equal(app.state.debug.segmentSlices[0].method, 'index');
   assert.equal(app.state.debug.segmentSlices[0].mileageUnavailable, true);
+  const incomplete = { '8路': { stations: [end, a] } };
+  assert.deepEqual(Array.from(app.buildStations([plan], incomplete), s => s.name), [b.name, via.name, a.name]);
   assert.deepEqual(Array.from(app.planPaths(plan)[0], point => Array.from(point)),
     [b, via, a].map(s => [s.lng, s.lat]));
 });
