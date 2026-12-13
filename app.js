@@ -48,7 +48,7 @@
     debug: {},            // 调试面板用的统计信息
     routePoints: [],      // 本次画到地图上的所有坐标，用于手动算 bounds
     rawResult: null,      // Transfer 原始返回，供调试区展示
-    rawJsonText: '',      // 原始返回的 JSON 文本（截断到 8000 字符）
+    rawJsonText: null,    // 首次查看调试信息时生成，换乘查询更新时失效
     lineCache: {},        // 只有整线站表能按城市和线路跨方案复用
     lastQuery: null,      // 上次查询的城市/线路/路线上下文，供调试区「测试途经站来源」用
     // ---- 查周边（POI）----
@@ -763,6 +763,11 @@
 
   // 同时估算直达步行与经站通勤，让所有店铺按相同口径排序。
   function applyShopTimes() {
+    var shops = Object.values(state.poiShops);
+    if (!shops.length) {
+      state.debug.timeEstimate = null;
+      return shops;
+    }
     var plan = state.plans[state.selectedPlanIndex];
     var routeStations = state.stations || [];
     var routeKeys = {};
@@ -770,7 +775,6 @@
       routeKeys[station.key || routeParser.stationKeys(station)[0]] = true;
     });
     var estimate = computeStationToB(plan, routeStations);
-    var shops = Object.keys(state.poiShops).map(function (id) { return state.poiShops[id]; });
     var totals = [];
     var externalShopKeys = {};
 
@@ -860,7 +864,6 @@
       lineSearch: [],
       lineSearchSupported: '',
       mapStatus: '',
-      hitElement: '',
       interactionFixed: false,
       zoomBroken: false,
       zoom: '',
@@ -880,7 +883,7 @@
     state.lineStations = {};
     state.lineLoading = false;
     state.rawResult = null;
-    state.rawJsonText = '';
+    state.rawJsonText = null;
     resetDebug();
     resetPoiState();
     hideResult();
@@ -1496,7 +1499,7 @@
   function openShopCard(shop) {
     if (!shop || !els.shopCard) return;
     pressedShopPanel = null;
-    if (shop.id && state.poiShops[shop.id]) applyShopTimes();
+    // 列表已算好估时和候选站，详情只核对当前店铺的步行路线。
     state.shopCardShop = shop;
     els.shopCard.hidden = false;
     if (els.shopCardSheet) els.shopCardSheet.scrollTop = 0;
@@ -1681,6 +1684,13 @@
     return match.label + ' · 距路线约 ' + formatDistance(match.distance);
   }
 
+  function renderPoiPlaceholder() {
+    if (!els.poiList) return;
+    els.poiList.innerHTML = '<li class="empty">' +
+      (state.poiLoading ? '正在查询…' : '还没有查询结果') + '</li>';
+  }
+
+  // 仅在结果更新或清空时刷新列表，面板开关和按钮状态独立处理。
   function renderPoiList() {
     var shops = applyShopTimes();
     shops.sort(function (a, b) {
@@ -1702,11 +1712,7 @@
         Object.keys(covered).length + ' 个站 · 按到' + destinationName() + '的预计时间排序';
     }
     if (!els.poiList) return;
-    if (!shops.length) {
-      els.poiList.innerHTML = '<li class="empty">' +
-        (state.poiLoading ? '正在查询…' : '还没有查询结果') + '</li>';
-      return;
-    }
+    if (!shops.length) return renderPoiPlaceholder();
     els.poiList.innerHTML = shops.map(function (shop) {
       var hasTime = typeof shop.toBMinutes === 'number' && isFinite(shop.toBMinutes);
       var meta = [];
@@ -1735,7 +1741,6 @@
       els.poiQueryBtn.disabled = state.poiLoading || state.lineLoading;
       els.poiQueryBtn.textContent = state.poiLoading ? '查询中…' : '查询周边';
     }
-    renderPoiList();
   }
 
   function showPoiNotice(text, retryCount, hasWalkFailure) {
@@ -1779,6 +1784,7 @@
     renderPoiList();
     renderPoiPanel();
     renderStationList();
+    updateDebug();
   }
 
   function resetPoiState() {
@@ -1809,6 +1815,7 @@
       state.debug.poiFullLineStations = 0;
       state.debug.timeEstimate = null;
     }
+    renderPoiList();
     renderPoiPanel();
   }
 
@@ -1841,6 +1848,7 @@
     var radius = state.poiRadius;
     var city = (state.lastQuery && state.lastQuery.city) || '';
     renderPoiPanel();
+    if (!Object.keys(state.poiShops).length) renderPoiPlaceholder();
     setStatus('正在查询周边…');
 
     async function queryTargets(list) {
@@ -1895,6 +1903,7 @@
       if (token !== state.poiQueryToken) return;
       state.poiLoading = false;
       state.debug.poiErrors.push(messageOf(err));
+      if (!Object.keys(state.poiShops).length) renderPoiPlaceholder();
       renderPoiPanel();
       setStatus('');
       showPoiNotice('周边查询失败：' + messageOf(err));
@@ -1971,7 +1980,6 @@
     state.debug.mapStatus = keys.map(function (key) {
       return key + '=' + status[key];
     }).join(', ');
-    state.debug.hitElement = describeMapCenterElement();
   }
 
   // 诊断：地图中心点命中的 DOM 元素，能看出是否有透明层盖住地图
@@ -2189,6 +2197,11 @@
     }
   }
 
+  function debugJsonText() {
+    if (state.rawJsonText === null) state.rawJsonText = safeJson(state.rawResult);
+    return state.rawJsonText;
+  }
+
   function debugReport() {
     var d = state.debug || {};
     var lines = [];
@@ -2221,7 +2234,8 @@
     }
     if (d.interactionFixed) lines.push('地图交互：检测到被禁用，已自动恢复');
     if (d.mapStatus) lines.push('地图状态：' + d.mapStatus);
-    if (d.hitElement) lines.push('中心点元素：' + d.hitElement);
+    var hitElement = describeMapCenterElement();
+    if (hitElement) lines.push('中心点元素：' + hitElement);
     lines.push('周边：本次消耗 ' + (d.poiRequests || 0) + ' 次周边搜索，缓存命中 ' +
       (d.poiCacheHits || 0) + ' 次；关键站 ' + (d.poiKeyCount || 0) +
       (d.poiKeyTruncated ? '（超过 8 已截断）' : '') +
@@ -2326,15 +2340,17 @@
       lines.push('错误：');
       d.drawErrors.forEach(function (msg) { lines.push('  - ' + msg); });
     }
-    lines.push('原始 JSON：' + (state.rawJsonText.length >= 8000
+    var jsonLength = debugJsonText().length;
+    lines.push('原始 JSON：' + (jsonLength >= 8000
       ? '前 8000 字符（已截断）'
-      : state.rawJsonText.length + ' 字符') + '，见下方文本框');
+      : jsonLength + ' 字符') + '，见下方文本框');
     return lines.join('\n');
   }
 
   function updateDebug() {
+    if (!els.debugPanel || !els.debugPanel.open) return;
     if (els.debugText) els.debugText.textContent = debugReport();
-    if (els.debugJson) els.debugJson.value = state.rawJsonText || '';
+    if (els.debugJson && els.debugJson.value !== debugJsonText()) els.debugJson.value = debugJsonText();
   }
 
   // 调试区按钮：四种来源全部跑一遍，原始 status/info/字段名写进文本框
@@ -2649,7 +2665,7 @@
     resetPlanDrawState();
     resetPoiState();
     state.rawResult = data.raw || null;
-    state.rawJsonText = safeJson(state.rawResult);
+    state.rawJsonText = null;
     state.debug.planCount = data.plans.length;
     state.debug.lineSearchSupported = state.AMap ? typeof state.AMap.LineSearch : 'no-AMap';
     state.debug.lineSearch = [];
@@ -2670,7 +2686,6 @@
       updateDebug();
       fitOverlays('query');
     }
-    console.log('[沿线找店] 调试信息\n' + debugReport());
   }
 
   function setBusy(busy) {
@@ -2840,6 +2855,7 @@
           if (state.map) state.map.resize();
         }
         renderPoiPanel();
+        updateDebug();
         // 展开时让筛选区紧贴固定的方案摘要，收起时回到路线图例。
         if (els.result) {
           els.result.scrollTop = 0;
@@ -2892,6 +2908,7 @@
         fitOverlays();
       });
     }
+    if (els.debugPanel) els.debugPanel.addEventListener('toggle', updateDebug);
     if (els.testViaBtn) {
       els.testViaBtn.addEventListener('click', runViaSourceTest);
     }
@@ -2923,7 +2940,7 @@
     }
     if (els.debugCopy) {
       els.debugCopy.addEventListener('click', function () {
-        var text = (els.debugJson && els.debugJson.value) || '';
+        var text = debugJsonText();
         var reset = function (label) {
           els.debugCopy.textContent = label;
           setTimeout(function () { els.debugCopy.textContent = '复制原始 JSON'; }, 1600);
@@ -3010,6 +3027,7 @@
       shopCardBackdrop: $('shop-card-backdrop'),
       shopCardCopy: $('shop-card-copy'),
       shopCardCopyAddress: $('shop-card-copy-address'),
+      debugPanel: $('debug-panel'),
       debugText: $('debug-text'),
       debugJson: $('debug-json'),
       debugCopy: $('debug-copy'),

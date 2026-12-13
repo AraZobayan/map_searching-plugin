@@ -29,7 +29,7 @@ function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
     },
   };
   app.state.debug.poiErrors = [];
-  return { app, requests };
+  return { app, requests, travelTime: context.window.MetroTravelTime };
 }
 
 function stop(id, lng, lat = 30) {
@@ -53,11 +53,12 @@ function walk(...path) {
 function walkingQuery(segments, respond) {
   const els = {};
   for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
-    'poi-notice', 'poi-notice-text', 'poi-retry', 'poi-list', 'poi-walking']) {
+    'poi-notice', 'poi-notice-text', 'poi-retry', 'poi-list', 'poi-walking', 'poi-panel',
+    'poi-open-btn', 'poi-query-btn', 'poi-stats', 'shop-card']) {
     els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; } };
   }
   els['poi-walking'].checked = true;
-  const { app } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
+  const { app, travelTime } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
   const s = app.state;
   s.plans = [{ segments }];
   s.selectedPlanIndex = 0;
@@ -76,8 +77,86 @@ function walkingQuery(segments, respond) {
       else callback('no_data', {});
     }
   };
-  return { app, s, els, calls };
+  return { app, s, els, calls, travelTime };
 }
+
+test('一批店铺只估算和渲染一次，收放面板、打开详情和追加查询期间复用已有结果', async () => {
+  const { app, s, els, travelTime } = walkingQuery([ride(a, b, 600)], (pt, radius, done) => {
+    const id = pt.lng === a.lng ? 'first' : 'second';
+    done('complete', { poiList: { pois: [{ id, name: id + '酒店', location: pt }] } });
+  });
+  let estimates = 0;
+  const compute = travelTime.shopCommute;
+  travelTime.shopCommute = (...args) => { estimates++; return compute(...args); };
+  const writes = [];
+  Object.defineProperty(els['poi-list'], 'innerHTML', { set(html) { writes.push(html); } });
+  const first = app.runPoiQueryForStations([a]);
+  assert.match(writes.at(-1), /正在查询/);
+  await first;
+  assert.equal(writes.length, 2);
+  assert.match(writes.at(-1), /first酒店/);
+  assert.equal(estimates, 1);
+  els['poi-open-btn'].click();
+  els['poi-open-btn'].click();
+  app.openShopCard(s.poiShops.first);
+  app.closeShopCard();
+  assert.equal(estimates, 1);
+  assert.equal(writes.length, 2);
+  const more = app.runPoiQueryForStations([b]);
+  assert.equal(writes.length, 2);
+  assert.equal(els['poi-query-btn'].disabled, true);
+  await more;
+  assert.equal(estimates, 3);
+  assert.equal(writes.length, 3);
+  assert.match(writes.at(-1), /second酒店/);
+  assert.equal(els['poi-query-btn'].disabled, false);
+  app.resetPoiResults();
+  assert.equal(writes.length, 4);
+  assert.match(writes.at(-1), /还没有查询结果/);
+  await app.runPoiQueryForStations([a]);
+  app.resetPoiState();
+  assert.match(writes.at(-1), /还没有查询结果/);
+  assert.match(els['poi-stats'].textContent, /共 0 家店/);
+});
+
+test('调试面板展开才生成报告，同一查询复用 JSON，新查询不会沿用旧文本', () => {
+  const els = {};
+  for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
+    'result', 'result-body', 'debug-panel', 'debug-json', 'debug-text']) {
+    els[id] = { classList: { add() {} }, setAttribute() {}, addEventListener(event, handler) { this[event] = handler; } };
+  }
+  const { app } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
+  const panel = els['debug-panel'];
+  let serializations = 0;
+  function query(id) {
+    app.render({ plans: [{ segments: [] }, { segments: [] }],
+      raw: { toJSON() { serializations++; return { id, text: 'x'.repeat(9000) }; } } });
+  }
+  query('first');
+  assert.equal(serializations, 0);
+  assert.equal(els['debug-text'].textContent, undefined);
+  panel.open = true;
+  panel.toggle();
+  assert.match(els['debug-text'].textContent, /方案数：2/);
+  assert.match(els['debug-json'].value, /first/);
+  assert.equal(els['debug-json'].value.length, 8000);
+  panel.open = false;
+  panel.toggle();
+  panel.open = true;
+  panel.toggle();
+  assert.equal(serializations, 1);
+  panel.open = false;
+  panel.toggle();
+  query('second');
+  assert.equal(serializations, 1);
+  panel.open = true;
+  panel.toggle();
+  assert.equal(serializations, 2);
+  assert.match(els['debug-json'].value, /second/);
+  query('third');
+  assert.equal(serializations, 3);
+  assert.match(els['debug-json'].value, /third/);
+});
 
 test('首段、换乘和末段补查真实步行折线，去重后只用实际车站估算通勤', async () => {
   const plan = [walk([119.99, 30], [120, 30]), ride(a, b, 180),
