@@ -158,6 +158,42 @@ test('调试面板展开才生成报告，同一查询复用 JSON，新查询不
   assert.match(els['debug-json'].value, /third/);
 });
 
+test('调试按钮用当前线路检查所有来源，排除近似线路名且不写入主查询缓存', async () => {
+  const els = {};
+  for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
+    'debug-test-via', 'debug-test-output']) {
+    els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; } };
+  }
+  const { app } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
+  const s = app.state;
+  s.lastQuery = { city: '深圳', cityName: '深圳市', lineName: '地铁1号线', context: { bounds: [] } };
+  s.AMap.LineSearch = class {
+    search(keyword, done) {
+      done('complete', { lineInfo: [
+        { name: '深圳地铁11号线', stations: [c, end] },
+        { name: '深圳地铁1号线', stations: [a, b] },
+      ] });
+    }
+  };
+  s.AMap.PlaceSearch = class {
+    search(keyword, done) { done('no_data', {}); }
+    searchInBounds(keyword, bounds, done) { done('no_data', {}); }
+  };
+  const button = els['debug-test-via'];
+  button.click();
+  assert.equal(button.disabled, true);
+  await new Promise(resolve => setImmediate(resolve));
+  const report = els['debug-test-output'].value;
+  assert.match(report, /深圳 \/ 地铁1号线/);
+  assert.match(report, /StationSearch/);
+  assert.match(report, /PlaceSearch 关键字/);
+  assert.match(report, /PlaceSearch 范围/);
+  assert.match(report, /站点：A → B$/);
+  assert.equal(button.disabled, false);
+  assert.equal(s.debug.viaCollectCalls, 1);
+  assert.deepEqual(Object.keys(s.lineCache), []);
+});
+
 test('首段、换乘和末段补查真实步行折线，去重后只用实际车站估算通勤', async () => {
   const plan = [walk([119.99, 30], [120, 30]), ride(a, b, 180),
     walk([120.02, 30], [120.03, 30]), ride(stop('换乘上车站', 120.03), stop('最后下车站', 120.05), 180),
@@ -868,7 +904,7 @@ test('提示旁的按钮只重试失败站，部分成功后缩小重试范围',
   assert.equal(Object.keys(s.poiShops).length, 5);
 });
 
-test('列表按两种走法的较短时间排序，打开详情才核对高德步行路线', async () => {
+function shopCardPage() {
   function element() {
     return { children: [], addEventListener() {}, classList: { add() {} },
       appendChild(child) { this.children.push(child); },
@@ -877,7 +913,8 @@ test('列表按两种走法的较短时间排序，打开详情才核对高德�
   }
   const els = {};
   for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
-    'shop-card', 'shop-card-rows', 'poi-list', 'poi-stats']) els[id] = element();
+    'shop-card', 'shop-card-rows', 'shop-card-copy', 'shop-card-copy-address',
+    'poi-list', 'poi-stats']) els[id] = element();
   const { app } = loadApp({ readyState: 'complete', getElementById: id => els[id],
     createElement: element, addEventListener() {} });
   const calls = [];
@@ -885,6 +922,32 @@ test('列表按两种走法的较短时间排序，打开详情才核对高德�
   s.AMap.Walking = class {
     search(origin, dest, callback) { calls.push({ dest, callback }); }
   };
+  return { app, s, els, calls };
+}
+
+test('先后打开两家店，迟到的步行路线不改变当前店铺的详情和复制内容', async () => {
+  const { app, s, els, calls } = shopCardPage();
+  s.dest = end;
+  s.lastQuery = { cityName: '杭州市' };
+  app.openShopCard({ ...a, address: '甲路1号', directMinutes: 10 });
+  app.openShopCard({ ...b, address: '乙路2号', directMinutes: 15 });
+  assert.equal(calls.length, 2);
+  calls[1].callback('complete', { routes: [{ time: 420, distance: 500 }] });
+  await new Promise(resolve => setImmediate(resolve));
+  calls[0].callback('complete', { routes: [{ time: 120, distance: 150 }] });
+  await new Promise(resolve => setImmediate(resolve));
+  const rows = Object.fromEntries(els['shop-card-rows'].children.map(row => row.children.map(cell => cell.textContent)));
+  assert.match(rows['直接步行'], /高德路线约 7 分钟/);
+  assert.equal(rows['地址'], '乙路2号');
+  assert.equal(els['shop-card-copy'].value, '杭州市 B');
+  assert.equal(els['shop-card-copy-address'].value, '乙路2号');
+  app.resetPoiResults();
+  assert.equal(s.shopCardShop, null);
+  assert.equal(els['shop-card'].hidden, true);
+});
+
+test('列表按两种走法的较短时间排序，打开详情才核对高德步行路线', async () => {
+  const { app, s, els, calls } = shopCardPage();
   const plan = { segments: [ride(a, b, 1200), { transit_mode: 'WALK', time: 900 }] };
   s.dest = stop('杭州大会展中心', 120.032);
   s.plans = [plan];
