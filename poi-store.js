@@ -44,6 +44,8 @@ window.createMetroPoiStore = function (poiStationKey, distanceMeters) {
       var shop = byId || byAddress;
       if (!shop) {
         shop = Object.assign({}, poi, { stationOptions: {}, firstSeen: aliases.size });
+        // 沿途补查点没有乘车含义，不能用搜索中心的距离冒充到站距离。
+        if (!station) delete shop.distance;
         shops[shop.id] = shop;
       }
       // 先收到两条信息不全的记录，后续一条结果可能同时匹配两者。
@@ -62,8 +64,10 @@ window.createMetroPoiStore = function (poiStationKey, distanceMeters) {
       aliases.set(idKey, shop.id);
       if (addressKey) aliases.set(addressKey, shop.id);
       fillShopDetails(shop, poi);
-      addShopStation(shop, { stationKey: poiStationKey(station), stationName: station.name,
-        lng: station.lng, lat: station.lat, distance: poi.distance }, poi);
+      if (station) {
+        addShopStation(shop, { stationKey: poiStationKey(station), stationName: station.name,
+          lng: station.lng, lat: station.lat, distance: poi.distance }, poi);
+      }
     });
   }
 

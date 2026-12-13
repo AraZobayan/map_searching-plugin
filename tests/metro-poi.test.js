@@ -9,7 +9,7 @@ function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
   const root = path.resolve(__dirname, '..');
   const context = vm.createContext({
     window: {}, document,
-    console, setTimeout, clearTimeout,
+    console, setTimeout, clearTimeout, requestAnimationFrame() {},
   });
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   for (const [, name] of html.matchAll(/<script src="\.\/([^"]+)"/g)) {
@@ -45,6 +45,156 @@ const a = stop('A', 120);
 const b = stop('B', 120.02);
 const c = stop('C', 120.02, 30.001);
 const end = stop('D', 120, 30.001);
+
+function walk(...path) {
+  return { transit_mode: 'WALK', time: 600, transit: { path } };
+}
+
+function walkingQuery(segments, respond) {
+  const els = {};
+  for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
+    'poi-notice', 'poi-notice-text', 'poi-retry', 'poi-list', 'poi-walking']) {
+    els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; } };
+  }
+  els['poi-walking'].checked = true;
+  const { app } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
+  const s = app.state;
+  s.plans = [{ segments }];
+  s.selectedPlanIndex = 0;
+  s.stations = app.buildStations(s.plans, {});
+  s.poiStations = app.buildPoiStationUniverse();
+  s.poiActive = true;
+  s.poiRadius = 400;
+  s.dest = stop('终点', 120.06);
+  s.AMap.Marker = class { on() {} };
+  s.map = { add() {}, remove() {}, resize() {} };
+  const calls = [];
+  s.AMap.PlaceSearch = class {
+    searchNearBy(keyword, center, radius, callback) {
+      calls.push({ center, radius });
+      if (respond) respond(center, radius, callback);
+      else callback('no_data', {});
+    }
+  };
+  return { app, s, els, calls };
+}
+
+test('首段、换乘和末段补查真实步行折线，去重后只用实际车站估算通勤', async () => {
+  const plan = [walk([119.99, 30], [120, 30]), ride(a, b, 180),
+    walk([120.02, 30], [120.03, 30]), ride(stop('换乘上车站', 120.03), stop('最后下车站', 120.05), 180),
+    walk([120.05, 30], [120.06, 30])];
+  const shared = { name: '站前酒店', address: '站前路1号', location: [119.997, 30] };
+  const { app, s, calls, els } = walkingQuery(plan, (pt, radius, done) => {
+    const pois = [];
+    if (pt.lng === a.lng) pois.push({ ...shared, id: 'station' });
+    if (radius !== 400) {
+      const id = pt.lng < 120 ? 'first' : pt.lng < 120.03 ? 'middle' : 'last';
+      pois.push({ id, name: id + '酒店', location: pt });
+      if (id === 'first') pois.push({ ...shared, id: 'alias' });
+    }
+    done('complete', { poiList: { pois } });
+  });
+  await app.runPoiForKeys();
+  assert.equal(calls.length, 7);
+  assert.ok(calls.slice(0, 4).every(c => c.radius === 400));
+  assert.equal(Object.keys(s.poiQueried).length, 4);
+  assert.equal(s.poiOverlays.length, 4);
+  assert.equal(s.debug.poiCoveredStations, 1);
+  assert.equal(s.poiShops.station.stationName, 'A');
+  assert.equal(s.poiShops.station.walkMatch.label, '出发步行段');
+  assert.equal(s.poiShops.first.commuteStationName, 'A');
+  assert.equal(s.poiShops.middle.commuteStationName, '换乘上车站');
+  assert.equal(s.poiShops.middle.mode, 'station');
+  assert.equal(s.poiShops.last.mode, 'direct');
+  assert.equal(s.poiShops.last.viaMinutes, null);
+  assert.equal(s.poiShops.last.stationName, undefined);
+  assert.match(els['poi-list'].innerHTML, /换乘步行段 · 距路线约/);
+  assert.match(els['poi-list'].innerHTML, /到达步行段/);
+  assert.doesNotMatch(els['poi-list'].innerHTML, /补查点/);
+  assert.deepEqual(Array.from(s.debug.poiErrors), []);
+});
+
+test('按折线筛选两侧 200 米，折返共用补查点，同一圆的缓存按新路线重新过滤', async () => {
+  const start = [120, 30], bend = [120.005, 30], finish = [120.005, 30.005];
+  const { app, s, calls } = walkingQuery([walk(start, bend, finish), walk(finish, bend, start)], (pt, r, done) => {
+    done('complete', { poiList: { pois: [
+      { id: 'inside', name: '湖滨酒店', location: [120.0025, 30 - 200 / 110540] },
+      { id: 'outside', name: '山景酒店', location: [120.0025, 30 + 201 / 110540] },
+    ] } });
+  });
+  await app.runPoiForKeys();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(Object.keys(s.poiShops), ['inside']);
+  assert.equal(Object.keys(s.poiQueried).length, 0);
+  const { center, radius } = calls[0];
+  app.resetPoiResults();
+  const half = (radius - 200 - 0.5) / 110540;
+  s.plans = [{ segments: [walk([center.lng, center.lat - half], [center.lng, center.lat + half])] }];
+  await app.runPoiForKeys();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(Object.keys(s.poiShops), []);
+});
+
+test('已覆盖的短步行、缺失的路径和乘车段不补查，长步行最多补查三次', async () => {
+  const short = walkingQuery([walk([119.999, 30], [120, 30]), ride(a, b, 120), walk(), walk([120, 30], [120, 30])]);
+  await short.app.runPoiForKeys();
+  assert.equal(short.calls.length, 2);
+  const long = walkingQuery([ride(a, b, 120), walk([120.02, 30], [120.12, 30])]);
+  await long.app.runPoiForKeys();
+  assert.equal(long.calls.length, 5);
+  assert.ok(long.calls.slice(2).every(c => c.radius <= 800 && c.center.lng > b.lng));
+});
+
+test('补查失败仅重试失败点，切换步行开关不自动查询，加载单站不补查', async () => {
+  let fail = true;
+  const { app, s, calls, els } = walkingQuery([ride(a, b, 180), walk([120.02, 30], [120.03, 30])],
+    (pt, radius, done) => {
+      if (radius === 400) done('no_data', {});
+      else if (fail) done('error', 'NETWORK_ERROR');
+      else done('complete', { poiList: { pois: [{ id: 'hotel', name: '沿途酒店', location: pt }] } });
+    });
+  await app.runPoiForKeys();
+  assert.equal(calls.length, 3);
+  assert.equal(els['poi-retry'].textContent, '重试失败查询（1）');
+  fail = false;
+  els['poi-retry'].click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls[3], calls[2]);
+  assert.equal(s.poiFailures.size, 0);
+  assert.equal(s.poiOverlays.length, 1);
+  const toggle = els['poi-walking'];
+  toggle.checked = false;
+  toggle.change();
+  assert.equal(s.poiOverlays.length, 0);
+  await app.runPoiForKeys();
+  assert.deepEqual(Object.keys(s.poiShops), []);
+  toggle.checked = true;
+  toggle.change();
+  assert.equal(calls.length, 4);
+  await app.runPoiQueryForStations([a]);
+  assert.equal(s.poiOverlays.length, 0);
+  await app.runPoiForKeys();
+  assert.equal(calls.length, 4);
+  assert.equal(s.poiOverlays.length, 1);
+});
+
+test('补查时关闭开关，旧结果不写入缓存，也不再查询后续步行段', async () => {
+  let finish;
+  const { app, s, calls, els } = walkingQuery([walk([120, 30], [120.06, 30])], (pt, r, done) => {
+    finish = () => done('complete', { poiList: { pois: [{ id: 'hotel', name: '沿途酒店', location: pt }] } });
+  });
+  const pending = app.runPoiForKeys();
+  await new Promise(resolve => setImmediate(resolve));
+  els['poi-walking'].checked = false;
+  els['poi-walking'].change();
+  finish();
+  await pending;
+  assert.equal(calls.length, 1);
+  assert.deepEqual(Object.keys(s.poiShops), []);
+  assert.deepEqual(Object.keys(s.poiCache), []);
+  assert.equal(s.poiFailures.size, 0);
+});
 
 test('九类地点优先按编码识别，缺码时区分高德类型文字和名称', () => {
   const { app } = loadApp();
