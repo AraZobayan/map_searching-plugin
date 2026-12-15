@@ -719,9 +719,9 @@ function endpointForm(t) {
         if (doc.activeElement === this) return;
         doc.activeElement?.blur();
         doc.activeElement = this;
-        events.focus();
+        events.focus?.();
       },
-      blur() { doc.activeElement = null; events.blur(); },
+      blur() { doc.activeElement = null; events.blur?.(); },
       type(text, isComposing = false) {
         this.focus();
         this.value = text;
@@ -731,19 +731,91 @@ function endpointForm(t) {
     };
   }
   for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
-    'notice', 'place-menu', 'place-message', 'place-retry', 'place-options']) els[id] = element();
+    'notice', 'place-menu', 'place-message', 'place-retry', 'place-options',
+    'trip-form', 'trip-summary', 'trip-origin', 'trip-dest', 'cancel-edit',
+    'result', 'result-body', 'status']) els[id] = element();
+  els['trip-summary'].hidden = els['cancel-edit'].hidden = true;
   const { app, picker } = loadApp(doc);
+  app.getEls().cityChange = element();
   const s = app.state;
   s.city = picker.search('深圳')[0];
   const calls = [];
   s.auto = { search(text, done) { calls.push({ text, done }); } };
   const flush = () => new Promise(resolve => setImmediate(resolve));
-  return { s, calls, flush, doc, origin: els['origin-input'], dest: els['dest-input'], button: els['search-btn'],
+  return { s, calls, flush, doc, els, origin: els['origin-input'], dest: els['dest-input'], button: els['search-btn'],
     list: els['place-options'], menu: els['place-menu'], message: els['place-message'], retry: els['place-retry'] };
 }
 
 const north = { name: '深圳北站', adcode: '440309', location: [114.03, 22.61] };
 const park = { name: '深圳湾公园', adcode: '440305', location: [113.99, 22.51] };
+
+test('查询成功后折叠起终点，取消编辑恢复原候选和方案，重查失败保留表单', async t => {
+  const { s, calls, flush, els, origin, dest, button, list, menu } = endpointForm(t);
+  const summary = els['trip-summary'], form = els['trip-form'], cancel = els['cancel-edit'];
+  const transfers = [];
+  s.map = { add() {}, remove() {}, resize() {} };
+  s.AMap.Marker = class { on() {} };
+  s.AMap.Pixel = class {};
+  s.AMap.Polyline = class {};
+  s.AMap.Transfer = class {
+    search(from, to, done) { transfers.push(done); }
+  };
+  s.tips.origin = north;
+  s.tips.dest = park;
+  origin.value = north.name;
+  dest.value = park.name;
+  button.events.click();
+  await flush();
+  assert.equal(summary.hidden, true);
+  const plans = [{ segments: [] }, { segments: [] }];
+  transfers[0]('complete', { plans });
+  await flush();
+  assert.equal(summary.hidden, false);
+  assert.equal(form.hidden, true);
+  assert.equal(els.status.hidden, true);
+  assert.equal(els['trip-origin'].textContent, north.name);
+  assert.equal(els['trip-dest'].textContent, park.name);
+  const markers = s.overlays;
+  summary.events.click();
+  assert.equal(form.hidden, false);
+  assert.equal(cancel.hidden, false);
+  origin.type(north.name);
+  t.mock.timers.tick(250);
+  calls[0].done('complete', { tips: [{ ...north, id: 'another-place' }] });
+  await flush();
+  list.children[0].events.click();
+  dest.type('新的终点');
+  assert.equal(button.disabled, true);
+  cancel.events.click();
+  t.mock.timers.tick(500);
+  assert.equal(menu.hidden, true);
+  assert.equal(calls.length, 1);
+  assert.equal(transfers.length, 1);
+  assert.equal(s.plans, plans);
+  assert.equal(s.overlays, markers);
+  assert.equal(s.tips.origin, north);
+  assert.equal(s.tips.dest, park);
+  assert.equal(dest.value, park.name);
+  assert.equal(summary.hidden, false);
+  summary.events.click();
+  assert.equal(button.disabled, false);
+  button.events.click();
+  await flush();
+  transfers[1]('no_data', {});
+  await flush();
+  assert.equal(summary.hidden, true);
+  assert.equal(form.hidden, false);
+  assert.equal(cancel.hidden, true);
+  assert.equal(button.disabled, false);
+  assert.match(els.notice.textContent, /没有返回公交/);
+  button.events.click();
+  await flush();
+  transfers[2]('complete', { plans: [{ segments: [] }] });
+  await flush();
+  assert.equal(s.selectedPlanIndex, 0);
+  assert.equal(summary.hidden, false);
+  assert.equal(form.hidden, true);
+});
 
 test('组词和回车不提交路线，选完两处才可查询，改回同名文字也须重选', async t => {
   const { s, calls, flush, doc, origin, dest, button, list, menu } = endpointForm(t);

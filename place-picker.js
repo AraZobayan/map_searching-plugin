@@ -40,15 +40,21 @@ window.createMetroPlacePicker = function (options) {
     fitMenu();
   }
 
+  function setTip(key, tip) {
+    var input = inputs[key];
+    tips[key] = tip;
+    input.value = tip ? tip.name : '';
+    if (tip) input.parentElement.classList.add('confirmed');
+    else input.parentElement.classList.remove('confirmed');
+  }
+
   function choose(index) {
     var tip = choices[index];
     if (!tip) return;
     var key = active;
     var input = inputs[key];
     close();
-    input.value = tip.name;
-    tips[key] = tip;
-    input.parentElement.classList.add('confirmed');
+    setTip(key, tip);
     onChange();
     if (key === 'origin' && !tips.dest) inputs.dest.focus();
     else input.blur();
@@ -151,12 +157,10 @@ window.createMetroPlacePicker = function (options) {
   retry.addEventListener('click', function () { if (active) suggest(active); });
   (window.visualViewport || window).addEventListener('resize', fitMenu);
 
-  function reset() {
+  function reset(savedTips) {
     close();
     Object.keys(inputs).forEach(function (key) {
-      inputs[key].value = '';
-      tips[key] = null;
-      inputs[key].parentElement.classList.remove('confirmed');
+      setTip(key, savedTips ? savedTips[key] : null);
     });
     onChange();
   }

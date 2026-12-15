@@ -86,6 +86,8 @@
 
   var els = {};
   var placePicker;
+  var savedTips = null;
+  var statusTimer;
   var debugPanel = window.createMetroDebugPanel({
     els, routeParser, lineSearch, messageOf, describeMapCenterElement,
     getContext: function () {
@@ -133,8 +135,9 @@
     return (err && err.message) || String(err);
   }
 
-  function setStatus(text) {
+  function setStatus(text, duration) {
     if (!els.status) return;
+    clearTimeout(statusTimer);
     if (!text) {
       els.status.hidden = true;
       els.status.textContent = '';
@@ -142,6 +145,7 @@
     }
     els.status.hidden = false;
     els.status.textContent = text;
+    if (duration) statusTimer = setTimeout(function () { setStatus(''); }, duration);
   }
 
   function showNotice(text) {
@@ -406,6 +410,12 @@
   }
 
   function clearResult() {
+    savedTips = null;
+    if (els.tripSummary) {
+      els.tripSummary.hidden = true;
+      els.tripForm.hidden = false;
+      els.cancelEdit.hidden = true;
+    }
     clearOverlays();
     state.stations = [];
     state.plans = [];
@@ -897,9 +907,9 @@
         var hasWalkFailure = failures.some(function (failure) { return failure.target.walkRadius; });
         var reasons = new Set(failures.map(function (failure) { return failure.reason; }));
         showPoiNotice(names.join('、') + ' 查询失败（' + Array.from(reasons).join('、') + '）。', failures.length, hasWalkFailure);
-        setStatus('已取得 ' + state.debug.poiShopCount + ' 家店，' + failures.length + ' 项查询失败。');
+        setStatus('已取得 ' + state.debug.poiShopCount + ' 家店，' + failures.length + ' 项查询失败。', 3500);
       } else {
-        setStatus('周边查询完成：共 ' + state.debug.poiShopCount + ' 家店。');
+        setStatus('周边查询完成：共 ' + state.debug.poiShopCount + ' 家店。', 2200);
       }
     } catch (err) {
       if (token !== state.poiQueryToken) return;
@@ -1334,7 +1344,7 @@
       updateSummary();
       updateDebug();
       renderPoiPanel();
-      setStatus('已选中方案 ' + (index + 1) + '/' + state.plans.length + '。');
+      setStatus('');
       return;
     }
 
@@ -1343,7 +1353,7 @@
     updateSummary();
     updateDebug();
     renderPoiPanel();
-    setStatus('已选中方案 ' + (index + 1) + '/' + state.plans.length + '，正在加载途经站…');
+    setStatus('正在加载途经站…');
 
     var query = state.lastQuery || {};
     var context = lineSearch.buildRouteContext([plan]);
@@ -1363,7 +1373,7 @@
       updateDebug();
       renderPoiPanel();
       fitOverlays('select-line');
-      setStatus('已选中方案 ' + (index + 1) + '/' + state.plans.length + '，已画出经过段站点。');
+      setStatus('');
     }).catch(function (err) {
       if (token !== state.planLoadToken || state.selectedPlanIndex !== index) return;
       state.lineLoading = false;
@@ -1378,7 +1388,7 @@
       updateDebug();
       renderPoiPanel();
       fitOverlays('select-line-error');
-      setStatus('已选中方案，但途经站加载失败，只显示上下车站。');
+      setStatus('途经站加载失败，只显示上下车站。', 3500);
     });
   }
 
@@ -1416,6 +1426,35 @@
 
   // ------------------------------------------------------------ 主流程
 
+  function showTripSummary() {
+    if (!els.tripSummary || !state.origin || !state.dest) return;
+    els.tripOrigin.textContent = state.origin.name;
+    els.tripDest.textContent = state.dest.name;
+    els.tripSummary.setAttribute('aria-label', '修改路线，从' + state.origin.name + '到' + state.dest.name);
+    els.tripForm.hidden = true;
+    els.cancelEdit.hidden = true;
+    els.tripSummary.hidden = false;
+  }
+
+  function editTrip() {
+    // 保留原始候选（含编号和坐标）。同名地点不能只靠输入框文字恢复。
+    savedTips = { origin: state.tips.origin, dest: state.tips.dest };
+    els.tripSummary.hidden = true;
+    els.cancelEdit.hidden = false;
+    els.tripForm.hidden = false;
+    state.map.resize();
+    els.cityChange.focus({ preventScroll: true });
+  }
+
+  function cancelTripEdit() {
+    if (!savedTips) return;
+    placePicker.reset(savedTips);
+    savedTips = null;
+    showTripSummary();
+    state.map.resize();
+    els.tripSummary.focus({ preventScroll: true });
+  }
+
   function render(data) {
     state.plans = data.plans;
     state.origin = data.origin;
@@ -1438,6 +1477,9 @@
     updateSummary();
     updateDebug();
     showResult();
+    // 在调整路线视野前先让地图获得顶部表单腾出的空间。
+    setStatus('');
+    showTripSummary();
 
     if (data.plans.length === 1) {
       // 单方案：自动选中并画经过段（途经站异步补上）
@@ -1496,14 +1538,7 @@
           return { origin: origin, dest: dest, plans: result.plans, raw: result.raw };
         });
       })
-      .then(function (data) {
-        render(data);
-        if (data.plans.length > 1) {
-          setStatus('已取回 ' + data.plans.length + ' 个方案，请选择一个方案查看路线。');
-        } else {
-          setStatus('已自动选中唯一方案。');
-        }
-      })
+      .then(render)
       .catch(function (err) {
         setStatus('');
         showNotice(messageOf(err));
@@ -1535,6 +1570,10 @@
       });
     }
     shopCard.bindEvents();
+    if (els.tripSummary) {
+      els.tripSummary.addEventListener('click', editTrip);
+      els.cancelEdit.addEventListener('click', cancelTripEdit);
+    }
     els.searchBtn.addEventListener('click', doSearch);
     if ($('place-menu')) {
       placePicker = window.createMetroPlacePicker({
@@ -1689,6 +1728,11 @@
 
   function init() {
     Object.assign(els, {
+      tripForm: $('trip-form'),
+      tripSummary: $('trip-summary'),
+      tripOrigin: $('trip-origin'),
+      tripDest: $('trip-dest'),
+      cancelEdit: $('cancel-edit'),
       cityChange: $('city-change'),
       originInput: $('origin-input'),
       destInput: $('dest-input'),

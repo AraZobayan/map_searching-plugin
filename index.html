@@ -137,6 +137,54 @@
     border-bottom: 1px solid #e5e7eb;
   }
   .search-row { position: relative; display: grid; gap: 8px; grid-template-columns: auto minmax(0, 1fr); }
+  .search-row[hidden] { display: none; }
+  #search-panel:has(#trip-summary:not([hidden])) {
+    padding-block: calc(4px + env(safe-area-inset-top)) 4px;
+  }
+  #trip-summary:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 4px;
+    background: white;
+    color: #14233b;
+    border: 0;
+    font: inherit;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .trip-place {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .trip-place::before {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin: 0 6px 2px 0;
+    border-radius: 50%;
+    background: #059669;
+  }
+  #trip-dest::before { background: #dc2626; }
+  #trip-summary svg { flex: none; color: #64748b; }
+  .trip-edit {
+    margin-left: auto;
+    flex: none;
+    color: #1d4ed8;
+    background: #eff6ff;
+    border-radius: 9px;
+    padding: 6px 12px;
+    font-size: 14px;
+  }
+  @media (max-width: 360px) {
+    #trip-summary:not([hidden]) { gap: 6px; font-size: 14px; }
+    .trip-edit { padding-inline: 8px; }
+  }
   .fields { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
   .field {
     display: flex;
@@ -163,8 +211,18 @@
     font-size: 16px;
     outline: none;
   }
+  .search-actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+  #cancel-edit {
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid #d1d5db;
+    border-radius: 10px;
+    background: white;
+    color: #374151;
+    font-size: 15px;
+  }
   #search-btn {
-    grid-column: 1 / -1;
+    flex: 1;
     min-height: 44px;
     padding: 0 18px;
     border: 0;
@@ -208,10 +266,14 @@
   .place-feedback { display: flex; align-items: center; color: #475569; }
   #place-message:not(:empty) { padding: 12px 14px; flex: 1; overflow-wrap: anywhere; }
   #place-retry { min-height: 44px; border: 0; padding: 0 16px; background: white; color: #1d4ed8; font-size: 15px; }
+  @media (max-width: 659px) {
+    /* 编辑时让候选列表避开“收起”，保留随时返回原路线的入口。 */
+    .search-row:has(#cancel-edit:not([hidden])) #place-menu { top: calc(100% + 6px); }
+  }
   @media (min-width: 660px) {
     .search-row { grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; }
     .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    #search-btn { grid-column: auto; }
+    .search-actions { grid-column: auto; }
     #place-menu { grid-column: 2 / 3; grid-row: 1; top: calc(100% + 6px); }
   }
   @media (min-width: 960px) {
@@ -221,6 +283,21 @@
 
   #status { margin: 6px 2px 0; font-size: 12px; color: #6b7280; }
   #status[hidden] { display: none; }
+  #trip-summary:not([hidden]) ~ #status {
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 24px);
+    margin: 8px 0 0;
+    padding: 6px 12px;
+    color: #334155;
+    background: #fffffff2;
+    border-radius: 12px;
+    box-shadow: 0 2px 8px #0f172a26;
+    pointer-events: none;
+  }
 
   #notice {
     margin: 8px 0 0;
@@ -726,7 +803,16 @@
     <div id="city-options" role="group" aria-labelledby="city-heading"></div>
   </dialog>
   <header id="search-panel">
-    <div class="search-row">
+    <button type="button" id="trip-summary" aria-controls="trip-form" hidden>
+      <span id="trip-origin" class="trip-place"></span>
+      <svg width="20" height="16" viewBox="0 0 20 16" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 8h16m-6-6 6 6-6 6"/>
+      </svg>
+      <span id="trip-dest" class="trip-place"></span>
+      <span class="trip-edit">修改</span>
+    </button>
+    <div class="search-row" id="trip-form">
       <button id="city-change" type="button" aria-haspopup="dialog">选城市</button>
       <div class="fields">
         <label class="field">
@@ -747,9 +833,12 @@
         </div>
         <div id="place-options" role="listbox" aria-label="候选地点"></div>
       </div>
-      <button id="search-btn" type="button" disabled>查询换乘方案</button>
+      <div class="search-actions">
+        <button id="cancel-edit" type="button" hidden>收起</button>
+        <button id="search-btn" type="button" disabled>查询换乘方案</button>
+      </div>
     </div>
-    <p id="status" hidden></p>
+    <p id="status" role="status" hidden></p>
     <p id="notice" role="alert" hidden></p>
   </header>
 
