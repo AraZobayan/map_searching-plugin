@@ -1,11 +1,11 @@
 /* 沿线找店 —— A→B 公交换乘方案与候选站
  *
- * 数据流：地址补全（AutoComplete）→ 从补全 tip 取城市与坐标
+ * 数据流：本地选城 → 城市内地址补全（AutoComplete）→ 从补全 tip 取坐标
  *        → AMap.Transfer 规划（policy 最快捷）→ 取回全部方案
  *        → 合并所有方案的地铁/公交站点并去重 → 画路线 + 站点 marker
  *
  * 约定（见 docs/decisions-metro-poi-map.md）：
- * - 不写死城市，城市信息来自补全结果（adcode / district）；
+ * - 仅在当前页面保留用户选择的出行城市；
  * - 列表不显示价格；店铺详情卡按 D27 显示评分/人均/照片等详情；
  * - 每次新查询先清掉上一次的路线与 marker；
  * - 只做同城规划（D22）。
@@ -42,6 +42,7 @@
   var state = {
     AMap: null,
     map: null,
+    city: null,
     autos: {},            // 每个输入框一个 AutoComplete 实例（用于程序化补全）
     tips: { origin: null, dest: null }, // 用户从下拉列表选中的 tip
     infoWindow: null,
@@ -257,7 +258,8 @@
     var AMap = state.AMap;
     if (!AMap.PlaceSearch) throw userError('地点搜索插件没加载成功，请刷新页面重试。');
     var placeSearch = new AMap.PlaceSearch({
-      city: city.candidates[0],
+      city: state.city ? state.city.code : city.candidates[0],
+      citylimit: true,
       pageSize: 1,
       extensions: 'base',
     });
@@ -277,6 +279,15 @@
   // tip → 起终点（名称、坐标、城市参数）
   function placeFromTip(tip) {
     var city = cityFromTip(tip);
+    if (state.city) {
+      if (!window.MetroCityPicker.matchesCity(state.city, tip)) {
+        return Promise.reject(userError('请选择' + state.city.name + '内的地点，或先切换城市。'));
+      }
+      city = {
+        name: state.city.fullName, label: state.city.name, adcode: state.city.code,
+        candidates: [state.city.fullName, state.city.code],
+      };
+    }
     if (!city) {
       return Promise.reject(userError('补全结果里没有城市信息（adcode / district 都为空），请从下拉列表里重新选一个具体地点。'));
     }
@@ -308,7 +319,9 @@
       if (!tips.length) {
         throw userError('地址补全没有结果：找不到「' + text + '」。换一个更具体的名称试试，比如加上城市名或「地铁站」。');
       }
-      var usable = tips.filter(function (item) { return cityFromTip(item); })[0] || tips[0];
+      var usable = tips.find(function (item) {
+        return state.city ? window.MetroCityPicker.matchesCity(state.city, item) : cityFromTip(item);
+      }) || tips[0];
       return placeFromTip(usable);
     });
   }
@@ -324,7 +337,7 @@
     if (!AMap.Transfer) {
       return Promise.reject(userError('公交换乘插件没加载成功，请刷新页面重试。'));
     }
-    // Transfer 只接受一个 city；城市名与 adcode 都来自 tip，失败时依次换下一个候选
+    // Transfer 只接受一个 city，按城市名、行政区划码的顺序尝试。
     var candidates = [];
     origin.city.candidates.concat(dest.city.candidates).forEach(function (city) {
       if (candidates.indexOf(city) < 0) candidates.push(city);
@@ -1490,6 +1503,7 @@
 
   function setBusy(busy) {
     state.busy = busy;
+    if (els.cityChange) els.cityChange.disabled = busy;
     els.searchBtn.disabled = busy;
     els.searchBtn.textContent = busy ? '查询中…' : '查询换乘方案';
   }
@@ -1562,11 +1576,10 @@
     }
     ['origin', 'dest'].forEach(function (key) {
       var input = key === 'origin' ? els.originInput : els.destInput;
-      // 不设置 city：城市从补全结果里取，不写死任何城市
-      var auto = new AutoCompleteCtor({ input: input.id });
+      var auto = new AutoCompleteCtor({ input: input.id, city: state.city.code, citylimit: true });
       auto.on('select', function (event) {
         var tip = event && (event.poi || event.tip || (event.name ? event : null));
-        if (!tip) return;
+        if (!tip || !window.MetroCityPicker.matchesCity(state.city, tip)) return;
         state.tips[key] = tip;
         if (tip.name) input.value = tip.name;
         clearNotice();
@@ -1721,8 +1734,29 @@
     }
   }
 
+  function selectCity(city) {
+    state.city = city;
+    els.originInput.value = '';
+    els.destInput.value = '';
+    state.tips = { origin: null, dest: null };
+    if (!state.map) {
+      loadMap();
+      return;
+    }
+    state.lastQuery = null;
+    clearResult();
+    clearNotice();
+    setStatus('');
+    Object.values(state.autos).forEach(function (auto) {
+      if (auto.hide) auto.hide();
+      auto.setCity(city.code);
+    });
+    state.map.setZoomAndCenter(11, city.center, true);
+  }
+
   function init() {
     Object.assign(els, {
+      cityChange: $('city-change'),
       originInput: $('origin-input'),
       destInput: $('dest-input'),
       searchBtn: $('search-btn'),
@@ -1773,7 +1807,12 @@
     renderPoiCategories();
     resetPoiState();
     bindEvents();
+    if (els.cityChange) window.MetroCityPicker.bind($('city-picker'), els.cityChange, selectCity);
+  }
 
+  function loadMap() {
+    els.cityChange.disabled = true;
+    els.originInput.disabled = els.destInput.disabled = els.searchBtn.disabled = true;
     // 顺序要紧：安全密钥必须在 AMapLoader.load 之前设置
     window._AMapSecurityConfig = {
       securityJsCode: (window.MAP_CONFIG && window.MAP_CONFIG.securityJsCode) || '',
@@ -1783,13 +1822,20 @@
       failMap('config.local.js 没加载到，或者里面没有 key。\n把 config.example.js 复制成 config.local.js 并填入真实值。');
       return;
     }
-    if (typeof AMapLoader === 'undefined') {
-      failMap('AMap Loader 没加载成功，检查网络是否能访问 webapi.amap.com。');
+    setStatus('正在加载地图…');
+    var script = document.createElement('script');
+    script.src = 'https://webapi.amap.com/loader.js';
+    script.onerror = function () { failMap('地图加载器下载失败，请检查网络后刷新重试。'); };
+    script.onload = startMap;
+    document.head.appendChild(script);
+  }
+
+  function startMap() {
+    if (!window.AMapLoader) {
+      failMap('地图加载器不可用，请检查网络后刷新重试。');
       return;
     }
-
-    setStatus('正在加载地图…');
-    AMapLoader.load({
+    window.AMapLoader.load({
       key: window.MAP_CONFIG.key,
       version: '2.0',
       plugins: [
@@ -1806,16 +1852,17 @@
       .then(function (AMap) {
         state.AMap = AMap;
         state.map = new AMap.Map('map', {
-          zoom: 4,
-          center: [104.0, 35.0], // 默认视角：全国范围；查询成功后按路线自动缩放
+          zoom: 11,
+          center: state.city.center,
           viewMode: '2D',
           resizeEnable: true,
         });
         window.__map = state.map;
         setupMapControls(AMap);
         setupAutoComplete();
-        setStatus('地图已就绪，输入起点和终点后点「查询换乘方案」。');
-        setTimeout(function () { setStatus(''); }, 4000);
+        els.cityChange.disabled = false;
+        els.originInput.disabled = els.destInput.disabled = els.searchBtn.disabled = false;
+        setStatus('');
       })
       .catch(function (err) {
         failMap((err && err.message) || err);

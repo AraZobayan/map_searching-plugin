@@ -29,8 +29,40 @@ function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
     },
   };
   app.state.debug.poiErrors = [];
-  return { app, requests, travelTime: context.window.MetroTravelTime };
+  return { app, requests, travelTime: context.window.MetroTravelTime,
+    cities: context.window.MetroCities, picker: context.window.MetroCityPicker };
 }
+
+test('城市清单有唯一的六位区划码、有效中心点和本地搜索索引', () => {
+  const { cities, picker } = loadApp();
+  assert.ok(cities.length > 350);
+  assert.equal(new Set(cities.map(city => city.code)).size, cities.length);
+  for (const city of cities) {
+    assert.match(city.code, /^\d{6}$/);
+    assert.ok(city.center[0] > 73 && city.center[0] < 136);
+    assert.ok(city.center[1] > 15 && city.center[1] < 54);
+    assert.ok(picker.search(city.fullName).includes(city));
+    assert.ok(picker.search(city.pinyin).includes(city));
+  }
+  assert.equal(picker.search('').length, 12);
+  assert.ok(picker.search('').every(city => cities.includes(city)));
+  assert.equal(picker.search('深圳市')[0].code, '440300');
+  assert.equal(picker.search(' HZ ')[0].name, '杭州');
+  assert.deepEqual(Array.from(picker.search("Xi'an"), city => city.name).slice(0, 1), ['西安']);
+  assert.deepEqual(Array.from(picker.search('su zhou'), city => city.province), ['江苏', '安徽']);
+  assert.equal(picker.search('无此城市').length, 0);
+});
+
+test('城市校验允许同城跨区，合并直辖市区县，并区分省直辖的相邻城市', () => {
+  const { picker } = loadApp();
+  const matches = (name, adcode) => picker.matchesCity(picker.search(name)[0], { adcode });
+  assert.equal(matches('深圳', 440305), true);
+  assert.equal(matches('深圳', '440106'), false);
+  assert.equal(matches('重庆', '500238'), true);
+  assert.equal(matches('仙桃', '429004'), true);
+  assert.equal(matches('仙桃', '429005'), false);
+  assert.equal(picker.matchesCity(picker.search('杭州')[0], { district: '浙江省杭州市西湖区' }), true);
+});
 
 function stop(id, lng, lat = 30) {
   return { id, key: 'id:' + id, name: id, lng, lat };

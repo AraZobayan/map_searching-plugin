@@ -19,8 +19,18 @@ async function check(browser, input) {
   try {
     if (baseline) {
       await page.route('**/app.js', route => route.fulfill({ path: path.resolve(baseline), contentType: 'application/javascript' }));
+      // 选城前的旧版入口依赖 HTML 预先加载高德 Loader。
+      if (!(await fs.readFile(baseline, 'utf8')).includes('MetroCityPicker')) {
+        const html = await fs.readFile(path.join(root, 'index.html'), 'utf8');
+        const body = html.replace('<script src="./app.js">',
+          '<script src="https://webapi.amap.com/loader.js"></script><script src="./app.js">');
+        await page.route('**/index.html', route => route.fulfill({ body, contentType: 'text/html; charset=utf-8' }));
+      }
     }
     await page.goto(pathToFileURL(path.join(root, 'index.html')).href, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    if (await page.locator('#city-picker').isVisible()) {
+      await page.getByRole('button', { name: '杭州', exact: true }).click();
+    }
     await page.waitForFunction(() => !!window.__metroPoiDebug?.state.map, null, { timeout: 45000 });
     await page.evaluate(() => window.__map.setZoomAndCenter(16, [120.365, 30.309], true));
     await page.waitForFunction(() => Math.abs(window.__map.getZoom() - 16) < 0.01 &&
@@ -102,6 +112,18 @@ async function check(browser, input) {
         await page.waitForTimeout(550);
       }
       console.log(input, 'same-location selection: passed both shops');
+      await activate(page.locator('#city-change'));
+      await activate(page.locator('#city-cancel'));
+      assert.equal(await dots.count(), 4);
+      await activate(page.locator('#city-change'));
+      await activate(page.getByRole('button', { name: '深圳', exact: true }));
+      await page.waitForFunction(() => {
+        const s = window.__metroPoiDebug.state;
+        return s.city.name === '深圳' && Math.abs(s.map.getCenter().getLng() - 114.086) < 0.01;
+      });
+      assert.equal(await dots.count(), 0);
+      assert.equal(await page.locator('#poi-list .poi-item').count(), 0);
+      console.log(input, 'city switch: cancelled preserves shops, confirmed clears shops');
     }
     console.log(input, 'west/east/isolated edge:', results.join(' / '), 'errors:', errors.length);
     return { results, errors };

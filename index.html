@@ -20,6 +20,113 @@
     -webkit-text-size-adjust: 100%;
   }
 
+  /* 选城时不自动弹出键盘，搜索时只有候选列表滚动。 */
+  #city-picker {
+    width: min(100%, 500px);
+    height: min(100%, 590px);
+    max-width: none;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-radius: 22px;
+    background: linear-gradient(#edf5ff, #fff 185px);
+    color: #14233b;
+    overflow: hidden;
+  }
+  #city-picker::backdrop { background: #e0eaf6; }
+  #city-picker[open] {
+    display: flex;
+    flex-direction: column;
+    padding: 28px 22px 24px;
+  }
+  @media (max-width: 520px) {
+    #city-picker[open] {
+      height: 100%;
+      border-radius: 0;
+      padding: calc(24px + env(safe-area-inset-top)) 20px calc(12px + env(safe-area-inset-bottom));
+    }
+  }
+  .city-art { position: absolute; top: 0; right: 0; width: 45%; pointer-events: none; }
+  .city-brand { display: flex; align-items: center; gap: 7px; color: #1d57cc; font-weight: 600; }
+  #city-picker h1 { position: relative; margin: 24px 0 18px; font-size: 26px; outline: 0; }
+  #city-cancel {
+    position: absolute;
+    top: calc(14px + env(safe-area-inset-top));
+    right: 18px;
+    min-height: 44px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 22px;
+    background: white;
+    color: #1d4ed8;
+    font-size: 15px;
+  }
+  .city-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: white;
+    color: #64748b;
+    padding: 0 14px;
+    border: 1px solid #c7d5eb;
+    border-radius: 14px;
+    box-shadow: 0 4px 16px #1d4ed80c;
+  }
+  .city-search:focus-within { border-color: #2563eb; }
+  .city-search input { flex: 1; min-width: 0; height: 48px; font-size: 16px; border: 0; outline: 0; }
+  #city-heading { margin: 26px 0 12px; font-size: 16px; }
+  #city-options {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    overflow: auto;
+    color: #64748b;
+  }
+  #city-options button {
+    min-height: 48px;
+    color: #233853;
+    background: #f3f6fb;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    font-size: 16px;
+  }
+  #city-options.searching { display: block; }
+  #city-options.searching button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    background: white;
+    border-radius: 0;
+    border-bottom-color: #e5eaf4;
+  }
+  #city-options small { color: #64748b; }
+  #city-options button:is(:active, [aria-current]) { color: #1d4ed8; border-color: #93bafe; background: #eff6ff; }
+  @media (max-height: 480px) {
+    .city-brand, .city-art { display: none; }
+    #city-picker h1 { margin: 0 0 10px; font-size: 20px; }
+    #city-heading { margin: 10px 0 6px; }
+  }
+  #city-change {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 4px;
+    background: transparent;
+    border: 0;
+    color: #1d4ed8;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  #city-change::after {
+    content: '';
+    border: 4px solid transparent;
+    border-top-color: currentColor;
+    margin-top: 5px;
+  }
+
   /* 顶部输入区：独立一行，不压在地图上（地图占剩下的空间） */
   #search-panel {
     position: relative;
@@ -29,8 +136,8 @@
     background: #fff;
     border-bottom: 1px solid #e5e7eb;
   }
-  .search-row { display: grid; gap: 8px; }
-  .fields { display: grid; gap: 8px; }
+  .search-row { display: grid; gap: 8px; grid-template-columns: auto minmax(0, 1fr); }
+  .fields { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
   .field {
     display: flex;
     align-items: center;
@@ -54,6 +161,7 @@
     outline: none;
   }
   #search-btn {
+    grid-column: 1 / -1;
     min-height: 44px;
     padding: 0 18px;
     border: 0;
@@ -64,9 +172,10 @@
     font-weight: 600;
   }
   #search-btn:disabled { background: #93c5fd; }
-  @media (min-width: 560px) {
-    .search-row { grid-template-columns: 1fr auto; align-items: start; }
-    .fields { grid-template-columns: 1fr 1fr; }
+  @media (min-width: 660px) {
+    .search-row { grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; }
+    .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #search-btn { grid-column: auto; }
   }
 
   #status { margin: 6px 2px 0; font-size: 12px; color: #6b7280; }
@@ -550,16 +659,45 @@
 </style>
 </head>
 <body>
+  <dialog id="city-picker" aria-labelledby="city-title">
+    <svg class="city-art" viewBox="0 0 200 148" aria-hidden="true" fill="none" stroke-width="6">
+      <path d="M74 -10v27q0 10 8 18l50 50q8 8 18 8h60" stroke="#a2ddcc"/>
+      <path d="M183 -10v29q0 8-6 14l-31 31q-6 6-15 6H92q-9 0-16 7L45 108" stroke="#94bbff"/>
+      <g fill="white" stroke-width="4">
+        <circle cx="74" cy="15" r="6" stroke="#6bcab1"/>
+        <circle cx="118" cy="70" r="9" stroke="#4884e8"/>
+        <circle cx="184" cy="93" r="6" stroke="#6bcab1"/>
+        <circle cx="45" cy="108" r="6" stroke="#6b9df6"/>
+      </g>
+    </svg>
+    <div class="city-brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M5 17v-5h14V7"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="5" r="3"/>
+      </svg>
+      沿线找店
+    </div>
+    <button id="city-cancel" type="button" hidden>取消</button>
+    <h1 id="city-title" tabindex="-1" autofocus>选择出行城市</h1>
+    <label class="city-search">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+      </svg>
+      <input type="search" aria-label="搜索城市" placeholder="输入城市名、拼音或首字母" autocomplete="off" autocapitalize="none" spellcheck="false" />
+    </label>
+    <h2 id="city-heading">热门城市</h2>
+    <div id="city-options" role="group" aria-labelledby="city-heading"></div>
+  </dialog>
   <header id="search-panel">
     <div class="search-row">
+      <button id="city-change" type="button" aria-haspopup="dialog">选城市</button>
       <div class="fields">
         <label class="field">
           <span class="field-label">起点</span>
-          <input id="origin-input" type="text" placeholder="输入起点，如 深圳北站" autocomplete="off" enterkeyhint="next" />
+          <input id="origin-input" type="text" placeholder="输入出发地点" autocomplete="off" enterkeyhint="next" />
         </label>
         <label class="field">
           <span class="field-label">终点</span>
-          <input id="dest-input" type="text" placeholder="输入终点，如 深圳湾公园" autocomplete="off" enterkeyhint="search" />
+          <input id="dest-input" type="text" placeholder="输入目的地" autocomplete="off" enterkeyhint="search" />
         </label>
       </div>
       <button id="search-btn" type="button">查询换乘方案</button>
@@ -668,7 +806,8 @@
   </div>
 
   <script src="./config.local.js"></script>
-  <script src="https://webapi.amap.com/loader.js"></script>
+  <script src="./cities.js"></script>
+  <script src="./city-picker.js"></script>
   <script src="./travel-time.js"></script>
   <script src="./route-stations.js"></script>
   <script src="./line-search.js"></script>
