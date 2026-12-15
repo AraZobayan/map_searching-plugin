@@ -8,7 +8,7 @@ const vm = require('node:vm');
 function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
   const root = path.resolve(__dirname, '..');
   const context = vm.createContext({
-    window: {}, document,
+    window: { addEventListener() {}, innerHeight: 700 }, document,
     console, setTimeout, clearTimeout, requestAnimationFrame() {},
   });
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -701,7 +701,169 @@ test('同一条线路的范围搜索仅复用于原方案，切换方案后重�
   assert.deepEqual(Object.keys(app.state.lineCache), []);
 });
 
-for (const step of ['地址补全', '地点坐标查询', '公交换乘规划']) {
+function endpointForm(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const els = {};
+  const doc = { readyState: 'complete', addEventListener() {}, getElementById: id => els[id], createElement: element };
+  function element() {
+    const events = {};
+    return {
+      events, children: [], value: '', style: {}, classList: { add() {}, remove() {} },
+      parentElement: { classList: { add() {}, remove() {} } },
+      addEventListener(name, handler) { events[name] = handler; },
+      setAttribute() {}, removeAttribute() {}, scrollIntoView() {},
+      getBoundingClientRect() { return { top: 100 }; },
+      appendChild(child) { this.children.push(child); },
+      replaceChildren() { this.children = []; },
+      focus() {
+        if (doc.activeElement === this) return;
+        doc.activeElement?.blur();
+        doc.activeElement = this;
+        events.focus();
+      },
+      blur() { doc.activeElement = null; events.blur(); },
+      type(text, isComposing = false) {
+        this.focus();
+        this.value = text;
+        events.input({ isComposing });
+      },
+      press(key, isComposing = false) { events.keydown({ key, isComposing, preventDefault() {} }); },
+    };
+  }
+  for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
+    'notice', 'place-menu', 'place-message', 'place-retry', 'place-options']) els[id] = element();
+  const { app, picker } = loadApp(doc);
+  const s = app.state;
+  s.city = picker.search('深圳')[0];
+  const calls = [];
+  s.auto = { search(text, done) { calls.push({ text, done }); } };
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  return { s, calls, flush, doc, origin: els['origin-input'], dest: els['dest-input'], button: els['search-btn'],
+    list: els['place-options'], menu: els['place-menu'], message: els['place-message'], retry: els['place-retry'] };
+}
+
+const north = { name: '深圳北站', adcode: '440309', location: [114.03, 22.61] };
+const park = { name: '深圳湾公园', adcode: '440305', location: [113.99, 22.51] };
+
+test('组词和回车不提交路线，选完两处才可查询，改回同名文字也须重选', async t => {
+  const { s, calls, flush, doc, origin, dest, button, list, menu } = endpointForm(t);
+  origin.focus();
+  origin.events.compositionstart();
+  origin.type('深圳', true);
+  origin.press('Enter', true);
+  t.mock.timers.tick(500);
+  assert.equal(calls.length, 0);
+  origin.events.compositionend();
+  origin.type(north.name);
+  origin.press('Enter');
+  t.mock.timers.tick(250);
+  assert.equal(calls.length, 1);
+  calls[0].done('complete', { tips: [{ ...north, adcode: '330100' }, { name: '无坐标', adcode: '440309' }, north] });
+  await flush();
+  assert.equal(list.children.length, 1);
+  origin.press('Enter');
+  button.events.click();
+  assert.equal(s.tips.origin, null);
+  assert.equal(s.busy, false);
+  list.children[0].events.click();
+  assert.equal(doc.activeElement, dest);
+  assert.equal(menu.hidden, true);
+  assert.equal(button.disabled, true);
+  dest.type(park.name);
+  t.mock.timers.tick(250);
+  calls[1].done('complete', { tips: [park] });
+  await flush();
+  dest.press('ArrowDown');
+  dest.press('Enter');
+  assert.equal(button.disabled, false);
+  assert.equal(s.busy, false);
+  assert.equal(s.tips.dest, park);
+  origin.type('深圳北');
+  origin.type(north.name);
+  assert.equal(button.disabled, true);
+  assert.equal(s.tips.origin, null);
+  assert.equal(s.tips.dest, park);
+});
+
+test('输入、切换焦点、选择和关闭后，迟到的地址补全不能重新打开或覆盖列表', async t => {
+  const { calls, origin, dest, menu, list, flush } = endpointForm(t);
+  for (const [input, text] of [[origin, '深'], [origin, '深圳'], [dest, '深圳湾'], [dest, park.name]]) {
+    input.type(text);
+    t.mock.timers.tick(250);
+  }
+  calls[3].done('complete', { tips: [park] });
+  calls[0].done('complete', { tips: [north] });
+  await flush();
+  assert.equal(list.children[0].textContent, park.name);
+  list.children[0].events.click();
+  calls[1].done('complete', { tips: [north] });
+  calls[2].done('error', 'EXCEED_LIMIT');
+  await flush();
+  assert.equal(menu.hidden, true);
+  origin.focus();
+  t.mock.timers.tick(250);
+  origin.press('Escape');
+  calls[4].done('complete', { tips: [north] });
+  await flush();
+  assert.equal(menu.hidden, true);
+});
+
+test('缺少坐标时只按所选编号补查，不接受同名的其他地点', async t => {
+  const { s, origin, dest, calls, flush, list, button } = endpointForm(t);
+  origin.type(north.name);
+  t.mock.timers.tick(250);
+  calls[0].done('complete', { tips: [{ ...north, id: 'chosen', location: [] }] });
+  await flush();
+  list.children[0].events.click();
+  dest.type(park.name);
+  t.mock.timers.tick(250);
+  calls[1].done('complete', { tips: [park] });
+  await flush();
+  list.children[0].events.click();
+  const ids = [], starts = [];
+  s.AMap.PlaceSearch = class {
+    getDetails(id, done) {
+      ids.push(id);
+      const pois = [{ ...north, id: 'wrong', location: [114.09, 22.55] }];
+      if (ids.length > 1) pois.push({ ...north, id });
+      done('complete', { poiList: { pois } });
+    }
+  };
+  s.AMap.Transfer = class {
+    search(from, to, done) {
+      starts.push([from.getLng(), from.getLat()]);
+      done('no_data', {});
+    }
+  };
+  button.events.click();
+  await flush();
+  assert.equal(starts.length, 0);
+  assert.equal(button.disabled, false);
+  button.events.click();
+  await flush();
+  assert.deepEqual(ids, ['chosen', 'chosen']);
+  assert.deepEqual(starts, [north.location]);
+  assert.equal(calls.length, 2);
+});
+
+test('地址补全超时可原地重试，上次迟到的回调不会覆盖新候选', async t => {
+  const { origin, calls, list, message, retry, flush } = endpointForm(t);
+  origin.type(north.name);
+  t.mock.timers.tick(250);
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.match(message.textContent, /地址补全超时/);
+  assert.equal(retry.hidden, false);
+  retry.events.click();
+  t.mock.timers.tick(250);
+  calls[1].done('complete', { tips: [north] });
+  await flush();
+  calls[0].done('no_data', {});
+  await flush();
+  assert.equal(list.children[0].textContent, north.name);
+});
+
+for (const step of ['地点坐标查询', '公交换乘规划']) {
   test(step + '超时后恢复按钮，可立即重查且忽略上次迟到的回调', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const els = {};
@@ -710,16 +872,19 @@ for (const step of ['地址补全', '地点坐标查询', '公交换乘规划'])
     }
     const { app } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
     const s = app.state;
-    const origin = { name: '起点', district: '杭州市', location: [120, 30] };
+    s.city = { fullName: '杭州市', code: '330100' };
+    const origin = { name: '起点', id: 'chosen-id', district: '杭州市', location: [120, 30] };
     const dest = { name: '终点', district: '杭州市', location: [120.02, 30] };
     els['origin-input'].value = origin.name;
     els['dest-input'].value = dest.name;
     s.tips.dest = dest;
-    if (step !== '地址补全') s.tips.origin = { ...origin, location: step === '地点坐标查询' ? null : origin.location };
+    s.tips.origin = { ...origin, location: step === '地点坐标查询' ? null : origin.location };
     let late, retry, transfers = 0;
-    s.autos.origin = { search(keyword, done) { late = () => done('complete', { tips: [origin] }); } };
     s.AMap.PlaceSearch = class {
-      search(keyword, done) { late = () => done('complete', { poiList: { pois: [origin] } }); }
+      getDetails(id, done) {
+        assert.equal(id, origin.id);
+        late = () => done('complete', { poiList: { pois: [origin] } });
+      }
     };
     s.AMap.Transfer = class {
       search(from, to, done) {

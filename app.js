@@ -43,7 +43,7 @@
     AMap: null,
     map: null,
     city: null,
-    autos: {},            // 每个输入框一个 AutoComplete 实例（用于程序化补全）
+    auto: null,           // 仅调用 search，不绑定高德自带下拉框
     tips: { origin: null, dest: null }, // 用户从下拉列表选中的 tip
     infoWindow: null,
     overlays: [],         // 本次查询画上去的所有覆盖物，便于一次清空
@@ -85,6 +85,7 @@
   };
 
   var els = {};
+  var placePicker;
   var debugPanel = window.createMetroDebugPanel({
     els, routeParser, lineSearch, messageOf, describeMapCenterElement,
     getContext: function () {
@@ -218,11 +219,6 @@
     return { candidates: candidates, label: name || adcode, name: name, adcode: adcode };
   }
 
-  function sameCity(a, b) {
-    if (a.city.name && b.city.name) return a.city.name === b.city.name;
-    if (a.city.adcode && b.city.adcode) return a.city.adcode.slice(0, 4) === b.city.adcode.slice(0, 4);
-    return true; // 城市信息不足时不拦，交给 Transfer 自己判断
-  }
 
   // ------------------------------------------------------------ 地址解析
 
@@ -239,91 +235,45 @@
     }).finally(function () { clearTimeout(timer); });
   }
 
-  async function searchTips(key, keyword) {
-    var auto = state.autos[key];
-    if (!auto) throw userError('地址补全插件没加载成功，请刷新页面重试。');
+  async function searchTips(keyword) {
     var response = await requestWithTimeout('地址补全', function (done) {
-      auto.search(keyword, done);
+      state.auto.search(keyword, done);
     });
     var result = response.result;
-    if (response.status === 'complete' && result && result.tips && result.tips.length) return result.tips;
     if (response.status === 'error') {
       var info = (result && (result.info || result)) || '高德服务没有返回原因';
-      throw userError('地址补全失败：' + info + '。检查网络后重试。');
+      throw userError('地址补全失败：' + info);
     }
-    return [];
+    if (response.status !== 'complete' || !result || !result.tips) return [];
+    return result.tips.filter(function (tip) {
+      return tip && tip.name && window.MetroCityPicker.matchesCity(state.city, tip) &&
+        (toLngLat(tip.location) || (typeof tip.id === 'string' && tip.id.trim()));
+    });
   }
 
-  async function lookupPoi(keyword, city) {
-    var AMap = state.AMap;
-    if (!AMap.PlaceSearch) throw userError('地点搜索插件没加载成功，请刷新页面重试。');
-    var placeSearch = new AMap.PlaceSearch({
-      city: state.city ? state.city.code : city.candidates[0],
-      citylimit: true,
-      pageSize: 1,
-      extensions: 'base',
-    });
+  // 按用户选中的编号补坐标，避免同名车站和出入口被替换。
+  async function lookupLocation(tip) {
+    var search = new state.AMap.PlaceSearch({ extensions: 'base' });
     var response = await requestWithTimeout('地点坐标查询', function (done) {
-      placeSearch.search(keyword, done);
+      search.getDetails(tip.id, done);
     });
     var result = response.result;
     var pois = response.status === 'complete' && result && result.poiList && result.poiList.pois;
-    var poi = pois && pois[0];
-    var ll = poi && toLngLat(poi.location);
-    if (!ll) {
-      throw userError('无法解析「' + keyword + '」的坐标，请从补全下拉列表里重新选一个具体地点。');
+    var poi = pois && pois.find(function (item) { return item.id === tip.id; });
+    var location = poi && toLngLat(poi.location);
+    if (!location) {
+      throw userError('无法取得「' + tip.name + '」的坐标，请重试或重新选择地点。');
     }
-    return { name: poi.name || keyword, lng: ll.getLng(), lat: ll.getLat() };
+    return location;
   }
 
-  // tip → 起终点（名称、坐标、城市参数）
-  function placeFromTip(tip) {
-    var city = cityFromTip(tip);
-    if (state.city) {
-      if (!window.MetroCityPicker.matchesCity(state.city, tip)) {
-        return Promise.reject(userError('请选择' + state.city.name + '内的地点，或先切换城市。'));
-      }
-      city = {
-        name: state.city.fullName, label: state.city.name, adcode: state.city.code,
-        candidates: [state.city.fullName, state.city.code],
-      };
-    }
-    if (!city) {
-      return Promise.reject(userError('补全结果里没有城市信息（adcode / district 都为空），请从下拉列表里重新选一个具体地点。'));
-    }
-    var ll = toLngLat(tip.location);
-    if (ll) {
-      return Promise.resolve({ name: tip.name, lng: ll.getLng(), lat: ll.getLat(), city: city });
-    }
-    // 有些 tip 不带坐标，用 PlaceSearch 补一次
-    return lookupPoi(tip.name, city).then(function (poi) {
-      return { name: poi.name || tip.name, lng: poi.lng, lat: poi.lat, city: city };
-    });
-  }
-
-  function resolvePlace(key) {
-    var input = key === 'origin' ? els.originInput : els.destInput;
-    var label = key === 'origin' ? '起点' : '终点';
-    var text = (input.value || '').trim();
-    if (!text) return Promise.reject(userError('请先填写' + label + '。'));
-
-    var tip = state.tips[key];
-    if (tip && tip.name !== text) {
-      // 用户改了输入框内容，之前选中的 tip 作废
-      tip = state.tips[key] = null;
-    }
-    if (tip) return placeFromTip(tip);
-
-    // 用户没从下拉列表里选、直接点了查询：自己跑一次补全，取第一条
-    return searchTips(key, text).then(function (tips) {
-      if (!tips.length) {
-        throw userError('地址补全没有结果：找不到「' + text + '」。换一个更具体的名称试试，比如加上城市名或「地铁站」。');
-      }
-      var usable = tips.find(function (item) {
-        return state.city ? window.MetroCityPicker.matchesCity(state.city, item) : cityFromTip(item);
-      }) || tips[0];
-      return placeFromTip(usable);
-    });
+  async function placeFromTip(tip) {
+    var city = state.city;
+    var ll = toLngLat(tip.location) || await lookupLocation(tip);
+    return {
+      name: tip.name, lng: ll.getLng(), lat: ll.getLat(),
+      city: { name: city.fullName, candidates: [city.fullName, city.code] },
+    };
   }
 
   // ------------------------------------------------------------ 换乘规划
@@ -1501,38 +1451,38 @@
     }
   }
 
+  function endpointsReady() {
+    return state.city && ['origin', 'dest'].every(function (key) {
+      var tip = state.tips[key];
+      var input = key === 'origin' ? els.originInput : els.destInput;
+      return tip && tip.name === input.value && window.MetroCityPicker.matchesCity(state.city, tip);
+    });
+  }
+
+  function updateSearchButton() {
+    els.searchBtn.disabled = state.busy || !endpointsReady();
+  }
+
   function setBusy(busy) {
     state.busy = busy;
     if (els.cityChange) els.cityChange.disabled = busy;
-    els.searchBtn.disabled = busy;
+    els.originInput.disabled = els.destInput.disabled = busy;
+    updateSearchButton();
     els.searchBtn.textContent = busy ? '查询中…' : '查询换乘方案';
   }
 
   function doSearch() {
-    if (state.busy) return;
+    if (state.busy || !endpointsReady()) return;
     clearNotice();
-    // 收起输入法/补全下拉，避免透明浮层盖住地图吞掉手势
-    if (document.activeElement && typeof document.activeElement.blur === 'function') {
-      document.activeElement.blur();
-    }
-    Object.keys(state.autos).forEach(function (key) {
-      var auto = state.autos[key];
-      if (auto && typeof auto.hide === 'function') {
-        try { auto.hide(); } catch (err) { /* 部分版本没有 hide，忽略 */ }
-      }
-    });
+    if (placePicker) placePicker.close();
     clearResult(); // 每次新查询先清掉上一次的路线和 marker
     setBusy(true);
     setStatus('正在解析起点和终点…');
 
-    Promise.all([resolvePlace('origin'), resolvePlace('dest')])
+    Promise.all([placeFromTip(state.tips.origin), placeFromTip(state.tips.dest)])
       .then(function (places) {
         var origin = places[0];
         var dest = places[1];
-        if (!sameCity(origin, dest)) {
-          throw userError('起点在「' + origin.city.label + '」，终点在「' + dest.city.label +
-            '」，不在同一城市。高德公交换乘规划只支持同城，跨城暂不支持。');
-        }
         setStatus('正在规划公交换乘方案…');
         return runTransfer(origin, dest).then(function (result) {
           var lineNames = routeParser.collectPlanLineNames(result.plans);
@@ -1567,29 +1517,14 @@
   // ------------------------------------------------------------ 初始化
 
   function setupAutoComplete() {
-    var AMap = state.AMap;
-    // 2.0 里叫 AMap.AutoComplete，1.4 里叫 AMap.Autocomplete，两个名字都认
-    var AutoCompleteCtor = AMap.AutoComplete || AMap.Autocomplete;
-    if (!AutoCompleteCtor) {
-      showNotice('地址补全插件没加载成功，只能手动输入地址后查询。');
+    var AutoComplete = state.AMap.AutoComplete || state.AMap.Autocomplete;
+    if (!AutoComplete) {
+      showNotice('地址补全插件未加载，请刷新页面重试。');
       return;
     }
-    ['origin', 'dest'].forEach(function (key) {
-      var input = key === 'origin' ? els.originInput : els.destInput;
-      var auto = new AutoCompleteCtor({ input: input.id, city: state.city.code, citylimit: true });
-      auto.on('select', function (event) {
-        var tip = event && (event.poi || event.tip || (event.name ? event : null));
-        if (!tip || !window.MetroCityPicker.matchesCity(state.city, tip)) return;
-        state.tips[key] = tip;
-        if (tip.name) input.value = tip.name;
-        clearNotice();
-      });
-      input.addEventListener('input', function () {
-        // 手动改过文字，之前选中的 tip 不再可信
-        state.tips[key] = null;
-      });
-      state.autos[key] = auto;
-    });
+    state.auto = new AutoComplete({ city: state.city.code, citylimit: true });
+    els.originInput.disabled = els.destInput.disabled = false;
+    updateSearchButton();
   }
 
   function bindEvents() {
@@ -1601,14 +1536,17 @@
     }
     shopCard.bindEvents();
     els.searchBtn.addEventListener('click', doSearch);
-    [els.originInput, els.destInput].forEach(function (input) {
-      input.addEventListener('keydown', function (event) {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          doSearch();
-        }
+    if ($('place-menu')) {
+      placePicker = window.createMetroPlacePicker({
+        inputs: { origin: els.originInput, dest: els.destInput },
+        tips: state.tips, menu: $('place-menu'), list: $('place-options'),
+        message: $('place-message'), retry: $('place-retry'), search: searchTips,
+        onChange: function () {
+          clearNotice();
+          updateSearchButton();
+        },
       });
-    });
+    }
     if (els.stationList) {
       els.stationList.addEventListener('click', function (event) {
         var loadButton = event.target.closest ? event.target.closest('.station-load') : null;
@@ -1736,9 +1674,7 @@
 
   function selectCity(city) {
     state.city = city;
-    els.originInput.value = '';
-    els.destInput.value = '';
-    state.tips = { origin: null, dest: null };
+    placePicker.reset();
     if (!state.map) {
       loadMap();
       return;
@@ -1747,10 +1683,7 @@
     clearResult();
     clearNotice();
     setStatus('');
-    Object.values(state.autos).forEach(function (auto) {
-      if (auto.hide) auto.hide();
-      auto.setCity(city.code);
-    });
+    setupAutoComplete();
     state.map.setZoomAndCenter(11, city.center, true);
   }
 
@@ -1861,7 +1794,6 @@
         setupMapControls(AMap);
         setupAutoComplete();
         els.cityChange.disabled = false;
-        els.originInput.disabled = els.destInput.disabled = els.searchBtn.disabled = false;
         setStatus('');
       })
       .catch(function (err) {

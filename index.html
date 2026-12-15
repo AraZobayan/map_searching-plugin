@@ -136,7 +136,7 @@
     background: #fff;
     border-bottom: 1px solid #e5e7eb;
   }
-  .search-row { display: grid; gap: 8px; grid-template-columns: auto minmax(0, 1fr); }
+  .search-row { position: relative; display: grid; gap: 8px; grid-template-columns: auto minmax(0, 1fr); }
   .fields { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
   .field {
     display: flex;
@@ -149,6 +149,9 @@
     background: #f9fafb;
   }
   .field-label { flex: 0 0 auto; font-size: 12px; color: #6b7280; }
+  .field:focus-within { border-color: #2563eb; background: white; }
+  .field.confirmed .field-label { color: #047857; }
+  .field.confirmed .field-label::after { content: ' ✓'; font-weight: 700; }
   .field input {
     flex: 1 1 auto;
     min-width: 0;
@@ -172,10 +175,48 @@
     font-weight: 600;
   }
   #search-btn:disabled { background: #93c5fd; }
+  #place-menu {
+    position: absolute;
+    z-index: 1;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    left: 0;
+    right: 0;
+    top: 0;
+    max-height: 360px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 12px;
+    border: 1px solid #dbe4f3;
+    background: white;
+    box-shadow: 0 10px 24px #132a4926;
+  }
+  #place-options [role="option"] {
+    min-height: 48px;
+    padding: 10px 14px;
+    font-size: 16px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  #place-options [role="option"] + [role="option"] { border-top: 1px solid #edf1f7; }
+  #place-options small { display: block; color: #64748b; font-size: 13px; margin-top: 2px; }
+  #place-options [aria-selected="true"], #place-options [role="option"]:active { background: #e7f0ff; }
+  @media (hover: hover) {
+    #place-options [role="option"]:hover { background: #eff6ff; }
+  }
+  .place-feedback { display: flex; align-items: center; color: #475569; }
+  #place-message:not(:empty) { padding: 12px 14px; flex: 1; overflow-wrap: anywhere; }
+  #place-retry { min-height: 44px; border: 0; padding: 0 16px; background: white; color: #1d4ed8; font-size: 15px; }
   @media (min-width: 660px) {
     .search-row { grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; }
     .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #search-btn { grid-column: auto; }
+    #place-menu { grid-column: 2 / 3; grid-row: 1; top: calc(100% + 6px); }
+  }
+  @media (min-width: 960px) {
+    #place-menu { width: calc(50% - 4px); }
+    .search-row:has(#dest-input[aria-expanded="true"]) #place-menu { left: auto; }
   }
 
   #status { margin: 6px 2px 0; font-size: 12px; color: #6b7280; }
@@ -631,9 +672,6 @@
   .iw strong { display: block; margin-bottom: 2px; font-size: 14px; }
   .iw p { margin: 0; color: #4b5563; font-size: 12px; }
 
-  /* 高德补全下拉框要压在地图上面 */
-  .amap-sug-result, .amap-lib-autocomplete { z-index: 2000 !important; }
-
   #error {
     position: fixed;
     inset: 0;
@@ -693,14 +731,23 @@
       <div class="fields">
         <label class="field">
           <span class="field-label">起点</span>
-          <input id="origin-input" type="text" placeholder="输入出发地点" autocomplete="off" enterkeyhint="next" />
+          <input id="origin-input" type="search" placeholder="输入并选择出发地点" autocomplete="off" autocorrect="off" enterkeyhint="search"
+            role="combobox" aria-autocomplete="list" aria-controls="place-options" aria-expanded="false" disabled />
         </label>
         <label class="field">
           <span class="field-label">终点</span>
-          <input id="dest-input" type="text" placeholder="输入目的地" autocomplete="off" enterkeyhint="search" />
+          <input id="dest-input" type="search" placeholder="输入并选择目的地" autocomplete="off" autocorrect="off" enterkeyhint="search"
+            role="combobox" aria-autocomplete="list" aria-controls="place-options" aria-expanded="false" disabled />
         </label>
       </div>
-      <button id="search-btn" type="button">查询换乘方案</button>
+      <div id="place-menu" hidden>
+        <div class="place-feedback">
+          <span id="place-message" role="status"></span>
+          <button type="button" id="place-retry" tabindex="-1" hidden>重试</button>
+        </div>
+        <div id="place-options" role="listbox" aria-label="候选地点"></div>
+      </div>
+      <button id="search-btn" type="button" disabled>查询换乘方案</button>
     </div>
     <p id="status" hidden></p>
     <p id="notice" role="alert" hidden></p>
@@ -808,6 +855,7 @@
   <script src="./config.local.js"></script>
   <script src="./cities.js"></script>
   <script src="./city-picker.js"></script>
+  <script src="./place-picker.js"></script>
   <script src="./travel-time.js"></script>
   <script src="./route-stations.js"></script>
   <script src="./line-search.js"></script>
