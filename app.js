@@ -779,6 +779,7 @@
     state.debug.poiShopCount = shops.length;
     state.debug.poiCoveredStations = Object.keys(covered).length;
     if (els.poiStats) {
+      els.poiStats.hidden = !shops.length;
       els.poiStats.textContent = '共 ' + shops.length + ' 家店，覆盖 ' +
         Object.keys(covered).length + ' 个站 · 按到' + destinationName() + '的预计时间排序';
     }
@@ -804,9 +805,11 @@
     var show = state.selectedPlanIndex >= 0;
     if (els.poiOpenBtn) {
       els.poiOpenBtn.hidden = !show;
-      els.poiOpenBtn.textContent = state.poiDrawerOpen ? '收起查周边' : '查周边';
+      els.poiOpenBtn.textContent = state.poiDrawerOpen ? '看方案' : '查周边';
+      els.poiOpenBtn.setAttribute('aria-expanded', String(state.poiDrawerOpen));
     }
     els.poiPanel.hidden = !(show && state.poiDrawerOpen);
+    if (els.routePanel) els.routePanel.hidden = state.poiDrawerOpen;
     if (!show) return;
     if (els.poiQueryBtn) {
       els.poiQueryBtn.disabled = state.poiLoading || state.lineLoading;
@@ -879,7 +882,8 @@
       showPoiNotice('线路站点还在加载，稍后再试。');
       return;
     }
-    state.poiDrawerOpen = true;
+    // 从站点列表点“加载此站”也需要切到周边结果。
+    if (!state.poiDrawerOpen) setResultView('poi');
     ensurePoiStage();
     var token = poiSearch.begin(walkLegs);
     clearPoiNotice();
@@ -1237,22 +1241,21 @@
   function updateSummary() {
     if (!els.resultSummary) return;
     var plans = state.plans;
-    var summary = [];
-    if (!plans.length) {
-      els.resultSummary.textContent = '没有方案。';
-      return;
-    }
     var selected = state.selectedPlanIndex;
-    if (plans.length === 1) {
-      summary.push('高德本次只返回 1 个方案，已自动选中。');
-    } else if (selected < 0) {
-      summary.push('高德返回 ' + plans.length + ' 个方案，请先选择一个方案查看路线；当前地图只显示起终点。');
-    } else {
-      var meta = planMetaParts(plans[selected]);
-      summary.push('当前方案 ' + (selected + 1) + '/' + plans.length + '：' +
-        meta.parts.join(' · ') + (meta.lines.length ? ' · ' + meta.lines.join(' → ') : ''));
-    }
-    if (selected >= 0) {
+    var meta = selected >= 0 ? planMetaParts(plans[selected]) : null;
+    var fallback = selected >= 0 && state.debug.usedStraightFallback;
+    els.resultTitle.textContent = meta
+      ? '方案 ' + (selected + 1) + '/' + plans.length
+      : '共 ' + plans.length + ' 个方案';
+    els.resultMeta.textContent = fallback ? '非真实路线' : meta ? meta.parts[0] : '请选择方案';
+    els.resultMeta.classList.toggle('warning', fallback);
+    els.stationLegend.hidden = selected < 0;
+    els.fallbackLegend.hidden = !fallback;
+
+    var summary = [];
+    if (meta) {
+      // 多方案各有详情卡，单方案在这里补充距离和换乘信息。
+      if (plans.length === 1) summary.push(meta.parts.slice(1).join(' · '));
       if (state.lineLoading) {
         summary.push('正在加载途经站…');
       } else {
@@ -1267,9 +1270,6 @@
       }
     }
     els.resultSummary.textContent = summary.join(' ');
-    if (els.fallbackLegend) {
-      els.fallbackLegend.hidden = !(selected >= 0 && state.debug.usedStraightFallback);
-    }
   }
 
   // 未选中方案时只画起终点（D26）
@@ -1319,13 +1319,15 @@
     var plan = state.plans[index];
     var token = ++state.planLoadToken;
     state.focusedLeg = -1;
-    if (els.result) els.result.scrollTop = 0;
     state.selectedPlanIndex = index;
     state.debug.selectedPlanIndex = index;
     state.lineLoading = false;
     state.lineStations = {};
     state.debug.lineSearch = [];
     resetPoiState(); // 切换方案：清掉上一方案的段外站点与店铺
+    // 只在选定方案时自动收起，异步补齐途经站时尊重用户当前的选择。
+    var compact = window.matchMedia && window.matchMedia('(max-width: 659px), (max-height: 480px)').matches;
+    setResultView(compact ? 'compact' : 'route');
 
     // 只清路线/站点覆盖物和信息窗，不动 ToolBar / Scale 控件
     clearOverlays();
@@ -1392,12 +1394,21 @@
     });
   }
 
-  function showResult() {
-    els.result.hidden = false;
-    els.resultBody.hidden = false;
-    els.resultToggle.textContent = '收起';
-    els.resultToggle.setAttribute('aria-expanded', 'true');
-    // 视野由 selectPlan 负责；多方案未选中时不动地图
+  function setResultView(view) {
+    var expanded = view !== 'compact';
+    state.poiDrawerOpen = view === 'poi';
+    if (els.resultBody) {
+      els.resultBody.hidden = !expanded;
+      els.resultToggle.textContent = expanded ? '收起' : '展开';
+      els.resultToggle.setAttribute('aria-expanded', String(expanded));
+    }
+    renderPoiPanel();
+    if (view === 'route' && els.routePanel) {
+      els.routePanel.scrollTop = 0;
+      if (els.routeLegend && state.focusedLeg < 0) els.routeLegend.scrollLeft = 0;
+    }
+    if (view === 'poi' && !state.poiActive && els.poiPanel) els.poiPanel.scrollTop = 0;
+    if (state.map) state.map.resize();
   }
 
   function hideResult() {
@@ -1476,7 +1487,7 @@
     renderStationList();
     updateSummary();
     updateDebug();
-    showResult();
+    els.result.hidden = false;
     // 在调整路线视野前先让地图获得顶部表单腾出的空间。
     setStatus('');
     showTripSummary();
@@ -1486,6 +1497,7 @@
       selectPlan(0);
     } else {
       // 未选中：只画起终点；每次查询都重新对准视野（第二次查询也要移动地图）
+      setResultView('route');
       drawEndpointsOnly();
       updateSummary();
       updateDebug();
@@ -1635,24 +1647,8 @@
     }
     if (els.poiOpenBtn) {
       els.poiOpenBtn.addEventListener('click', function () {
-        state.poiDrawerOpen = !state.poiDrawerOpen;
-        // 结果面板被「收起」时，先展开，否则抽屉藏在隐藏的 body 里
-        if (state.poiDrawerOpen && els.resultBody && els.resultBody.hidden) {
-          els.resultBody.hidden = false;
-          els.resultToggle.textContent = '收起';
-          els.resultToggle.setAttribute('aria-expanded', 'true');
-          if (state.map) state.map.resize();
-        }
-        renderPoiPanel();
+        setResultView(state.poiDrawerOpen ? 'route' : 'poi');
         updateDebug();
-        // 展开时让筛选区紧贴固定的方案摘要，收起时回到路线图例。
-        if (els.result) {
-          els.result.scrollTop = 0;
-          if (state.poiDrawerOpen && els.poiPanel && els.resultSummary) {
-            var header = els.resultSummary.parentElement;
-            els.result.scrollTop = els.poiPanel.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
-          }
-        }
       });
     }
     if (els.poiList) {
@@ -1674,12 +1670,7 @@
       });
     }
     els.resultToggle.addEventListener('click', function () {
-      var wasHidden = els.resultBody.hidden;
-      els.resultBody.hidden = !wasHidden;
-      els.resultToggle.textContent = wasHidden ? '收起' : '展开';
-      els.resultToggle.setAttribute('aria-expanded', String(wasHidden));
-      state.map.resize();
-      if (wasHidden) fitOverlays();
+      setResultView(els.resultBody.hidden ? 'route' : 'compact');
     });
     if (els.fitBtn) {
       els.fitBtn.addEventListener('click', function () {
@@ -1740,7 +1731,11 @@
       status: $('status'),
       notice: $('notice'),
       result: $('result'),
+      resultTitle: $('result-title'),
+      resultMeta: $('result-meta'),
       resultSummary: $('result-summary'),
+      routePanel: $('route-panel'),
+      stationLegend: $('station-legend'),
       routeLegend: $('route-legend'),
       resultBody: $('result-body'),
       resultToggle: $('result-toggle'),

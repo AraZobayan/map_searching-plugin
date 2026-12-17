@@ -315,26 +315,46 @@
 
   /* 底部结果面板：与地图分行，不覆盖地图 */
   #result {
+    display: flex;
+    flex-direction: column;
     flex: 0 0 auto;
+    max-height: 42vh;
     max-height: 42dvh;
-    overflow: auto;
-    padding: 0 12px calc(10px + env(safe-area-inset-bottom));
+    padding: 0 12px env(safe-area-inset-bottom);
     background: #fff;
     border-top: 1px solid #e5e7eb;
-    -webkit-overflow-scrolling: touch;
   }
   #result[hidden] { display: none; }
   .result-head {
-    position: sticky;
-    top: 0;
-    z-index: 1;
     display: flex;
-    align-items: flex-start;
+    flex: none;
+    align-items: center;
     gap: 8px;
-    padding: 8px 0;
-    background: #fff;
+    padding: 6px 0;
   }
-  .result-head .summary { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 1.45; }
+  .result-heading { flex: 1; min-width: 0; }
+  #result-title, #result-meta {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #result-meta { color: #475569; font-size: 13px; }
+  #result-meta.warning { color: #b91c1c; font-weight: 600; }
+  #result-body:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-top: 1px solid #e5e7eb;
+  }
+  #route-panel, #poi-panel {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 8px 0 10px;
+  }
+  #result-summary { margin-bottom: 6px; font-size: 13px; color: #475569; }
+  #result-summary:empty { display: none; }
   #result-toggle, #fit-btn, #poi-open-btn {
     flex: 0 0 auto;
     min-width: 44px;
@@ -349,6 +369,17 @@
   #fit-btn { color: #1d4ed8; border-color: #bfdbfe; background: #eff6ff; }
   #poi-open-btn { color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
   #poi-open-btn[hidden] { display: none; }
+  @media (max-width: 360px) {
+    #result { padding-inline: 8px; }
+    .result-head { gap: 5px; }
+    #result-toggle, #fit-btn, #poi-open-btn { padding-inline: 7px; }
+  }
+  @media (orientation: landscape) {
+    #result {
+      padding-left: max(12px, env(safe-area-inset-left));
+      padding-right: max(12px, env(safe-area-inset-right));
+    }
+  }
 
   .legend {
     display: flex;
@@ -371,7 +402,7 @@
   .lg-stop i { background: #1d4ed8; }
   .lg-via i { background: #64748b; }
   .lg-fallback i { background: #dc2626; border-radius: 2px; }
-  .legend [hidden] { display: none; }
+  .legend[hidden], .legend [hidden] { display: none; }
 
   #route-legend {
     display: flex;
@@ -407,6 +438,15 @@
   }
   #route-legend i { flex: 0 0 22px; border-top-width: 4px; }
   #route-legend button span { overflow-wrap: anywhere; }
+  @media (max-width: 659px), (max-height: 480px) {
+    #route-legend {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      white-space: nowrap;
+    }
+    #route-legend button, .route-only { flex: none; max-width: none; }
+  }
 
   .plan { padding: 8px 0; border-top: 1px solid #f3f4f6; font-size: 13px; }
   .plan-title { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 600; }
@@ -471,16 +511,13 @@
   }
 
   /* 查周边 */
-  #poi-panel { margin: 10px 0 4px; padding-top: 8px; border-top: 1px solid #e5e7eb; }
   #poi-panel[hidden] { display: none; }
-  .poi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .poi-title { font-size: 13px; font-weight: 600; }
-  .poi-stats { color: #6b7280; font-size: 12px; }
+  .poi-stats { margin-bottom: 6px; color: #6b7280; font-size: 12px; }
   .poi-categories {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
-    margin: 8px 0;
+    margin-bottom: 8px;
     font-size: 14px;
   }
   .poi-categories label { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; }
@@ -846,18 +883,16 @@
 
   <section id="result" hidden>
     <div class="result-head">
-      <div class="summary" id="result-summary"></div>
-      <button id="poi-open-btn" type="button" hidden>查周边</button>
+      <div class="result-heading">
+        <strong id="result-title"></strong>
+        <span id="result-meta"></span>
+      </div>
+      <button id="poi-open-btn" type="button" aria-controls="poi-panel" aria-expanded="false" hidden>查周边</button>
       <button id="fit-btn" type="button">回到路线</button>
-      <button id="result-toggle" type="button" aria-expanded="true">收起</button>
+      <button id="result-toggle" type="button" aria-controls="result-body" aria-expanded="true">收起</button>
     </div>
-    <div id="route-legend" role="group" aria-label="分段查看路线" hidden></div>
     <div id="result-body">
-      <section id="poi-panel" hidden>
-        <div class="poi-head">
-          <span class="poi-title">查周边</span>
-          <span class="poi-stats" id="poi-stats"></span>
-        </div>
+      <section id="poi-panel" aria-label="查周边" hidden>
         <div class="poi-categories" id="poi-categories" role="radiogroup" aria-label="地点品类"></div>
         <label class="poi-walking">
           <input type="checkbox" id="poi-walking" checked />
@@ -879,31 +914,36 @@
           <span id="poi-notice-text" role="alert"></span>
           <button type="button" id="poi-retry" class="station-load" hidden>重试失败站点</button>
         </div>
+        <div class="poi-stats" id="poi-stats" hidden></div>
         <ul class="poi-list" id="poi-list"></ul>
       </section>
-      <p class="legend">
-        <span class="lg-transfer"><i></i>换乘站</span>
-        <span class="lg-stop"><i></i>上下车站</span>
-        <span class="lg-via"><i></i>途经站</span>
-        <span class="lg-fallback" id="legend-fallback" hidden><i></i>非真实路线（解析失败）</span>
-      </p>
-      <div id="plan-list"></div>
-      <ul class="station-list" id="station-list"></ul>
-      <details class="debug" id="debug-panel">
-        <summary>调试信息（路线没画出来时点开看）</summary>
-        <pre id="debug-text"></pre>
-        <label class="debug-label" for="debug-json">原始 JSON（前 8000 字符，可复制给开发者）</label>
-        <textarea id="debug-json" readonly spellcheck="false" placeholder="查询后显示 Transfer 原始返回"></textarea>
-        <div class="debug-actions">
-          <button type="button" id="debug-copy" class="debug-copy">复制原始 JSON</button>
-        </div>
-        <label class="debug-label" for="debug-test-output">途经站来源测试（依次试 LineSearch / StationSearch / PlaceSearch）</label>
-        <div class="debug-actions">
-          <button type="button" id="debug-test-via" class="debug-copy">测试途经站来源</button>
-          <button type="button" id="debug-test-copy" class="debug-copy">复制测试结果</button>
-        </div>
-        <textarea id="debug-test-output" readonly spellcheck="false" placeholder="点「测试途经站来源」后显示每次请求的 status / info / 条数 / 字段名"></textarea>
-      </details>
+      <div id="route-panel">
+        <div id="result-summary"></div>
+        <div id="route-legend" role="group" aria-label="分段查看路线" hidden></div>
+        <p class="legend" id="station-legend">
+          <span class="lg-transfer"><i></i>换乘站</span>
+          <span class="lg-stop"><i></i>上下车站</span>
+          <span class="lg-via"><i></i>途经站</span>
+          <span class="lg-fallback" id="legend-fallback" hidden><i></i>非真实路线（解析失败）</span>
+        </p>
+        <div id="plan-list"></div>
+        <ul class="station-list" id="station-list"></ul>
+        <details class="debug" id="debug-panel">
+          <summary>调试信息（路线没画出来时点开看）</summary>
+          <pre id="debug-text"></pre>
+          <label class="debug-label" for="debug-json">原始 JSON（前 8000 字符，可复制给开发者）</label>
+          <textarea id="debug-json" readonly spellcheck="false" placeholder="查询后显示 Transfer 原始返回"></textarea>
+          <div class="debug-actions">
+            <button type="button" id="debug-copy" class="debug-copy">复制原始 JSON</button>
+          </div>
+          <label class="debug-label" for="debug-test-output">途经站来源测试（依次试 LineSearch / StationSearch / PlaceSearch）</label>
+          <div class="debug-actions">
+            <button type="button" id="debug-test-via" class="debug-copy">测试途经站来源</button>
+            <button type="button" id="debug-test-copy" class="debug-copy">复制测试结果</button>
+          </div>
+          <textarea id="debug-test-output" readonly spellcheck="false" placeholder="点「测试途经站来源」后显示每次请求的 status / info / 条数 / 字段名"></textarea>
+        </details>
+      </div>
     </div>
   </section>
 

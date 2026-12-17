@@ -86,8 +86,9 @@ function walkingQuery(segments, respond) {
   const els = {};
   for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
     'poi-notice', 'poi-notice-text', 'poi-retry', 'poi-list', 'poi-walking', 'poi-panel',
-    'poi-open-btn', 'poi-query-btn', 'poi-stats', 'shop-card']) {
-    els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; } };
+    'poi-open-btn', 'poi-query-btn', 'poi-stats', 'shop-card', 'result-body', 'route-panel']) {
+    els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; },
+      setAttribute(key, value) { this[key] = value; } };
   }
   els['poi-walking'].checked = true;
   const { app, travelTime } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
@@ -111,6 +112,33 @@ function walkingQuery(segments, respond) {
   };
   return { app, s, els, calls, travelTime };
 }
+
+test('底部收起后可直接查周边，异步返回不重开面板，切换方案详情保留已有结果', async () => {
+  let finish;
+  const { app, els, calls } = walkingQuery([ride(a, b, 600)], (pt, radius, done) => { finish = done; });
+  const toggle = els['result-toggle'], nearby = els['poi-open-btn'];
+  const body = els['result-body'], route = els['route-panel'];
+  toggle.click();
+  assert.equal(body.hidden, true);
+  assert.equal(toggle['aria-expanded'], 'false');
+  nearby.click();
+  assert.equal(body.hidden, false);
+  assert.equal(route.hidden, true);
+  assert.equal(nearby['aria-expanded'], 'true');
+  const query = app.runPoiQueryForStations([a]);
+  toggle.click();
+  finish('complete', { poiList: { pois: [{ id: 'first', name: '测试酒店', location: a }] } });
+  await query;
+  assert.equal(body.hidden, true);
+  assert.equal(nearby.textContent, '查周边');
+  nearby.click();
+  assert.equal(els['poi-panel'].hidden, false);
+  assert.match(els['poi-list'].innerHTML, /测试酒店/);
+  nearby.click();
+  assert.equal(route.hidden, false);
+  assert.equal(els['poi-panel'].hidden, true);
+  assert.equal(calls.length, 1);
+});
 
 test('一批店铺只估算和渲染一次，收放面板、打开详情和追加查询期间复用已有结果', async () => {
   const { app, s, els, travelTime } = walkingQuery([ride(a, b, 600)], (pt, radius, done) => {
