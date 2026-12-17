@@ -67,6 +67,7 @@
     // ---- 查周边（POI）----
     poiActive: false,     // 是否已进入「查周边」阶段（补充段外站点）
     poiDrawerOpen: false, // 「查周边」抽屉是否展开（入口在结果面板顶部常驻）
+    poiView: 'filters',   // filters 初次筛选，results 查看结果，edit 查看已有结果的条件
     poiLoading: false,    // 正在查周边
     poiCategory: poiCategories.items[0].name,
     poiRadius: 800,       // 直线半径（米）
@@ -757,8 +758,12 @@
 
   function renderPoiPlaceholder() {
     if (!els.poiList) return;
-    els.poiList.innerHTML = '<li class="empty">' +
-      (state.poiLoading ? '正在查询…' : '还没有查询结果') + '</li>';
+    var text = '还没有查询结果';
+    if (state.poiLoading) text = '正在查询…';
+    else if (state.poiView === 'results') {
+      text = state.poiFailures.size ? '' : '没有找到符合条件的店铺，可调整筛选条件再试。';
+    }
+    els.poiList.innerHTML = text ? '<li class="empty">' + text + '</li>' : '';
   }
 
   // 仅在结果更新或清空时刷新列表，面板开关和按钮状态独立处理。
@@ -800,6 +805,22 @@
     }).join('');
   }
 
+  // 只切换筛选和结果的可见性，保留店铺节点和列表滚动位置。
+  function setPoiView(view) {
+    state.poiView = view;
+    if (!els.poiFilterToggle) return;
+    var results = view === 'results';
+    var openingFilters = !results && els.poiFilters.hidden;
+    els.poiFilters.hidden = results;
+    els.poiResults.hidden = !results;
+    els.poiFilterToggle.hidden = view === 'filters';
+    els.poiFilterToggle.setAttribute('aria-expanded', String(!results));
+    els.poiFilterSummary.textContent = state.poiCategory + ' · ' + state.poiRadius + '米 · ' +
+      (state.poiWalking ? '含步行沿途' : '仅站点周边');
+    els.poiFilterAction.textContent = results ? '筛选' : '返回结果';
+    if (openingFilters) els.poiFilters.scrollTop = 0;
+  }
+
   function renderPoiPanel() {
     if (!els.poiPanel) return;
     var show = state.selectedPlanIndex >= 0;
@@ -819,6 +840,8 @@
 
   function showPoiNotice(text, retryCount, hasWalkFailure) {
     if (!els.poiNotice) return;
+    if (state.poiView !== 'results') setPoiView('results');
+    if (!retryCount && els.poiList && !Object.keys(state.poiShops).length) els.poiList.innerHTML = '';
     els.poiNoticeText.textContent = text;
     els.poiRetry.hidden = !retryCount;
     if (retryCount) els.poiRetry.textContent = (hasWalkFailure ? '重试失败查询' : '重试失败站点') + '（' + retryCount + '）';
@@ -835,6 +858,7 @@
   // 筛选条件变了：保留段外站点，清掉旧店铺结果与已查标记，等用户重新查询
   function resetPoiResults() {
     poiSearch.reset();
+    setPoiView('filters');
     clearPoiNotice();
     setStatus('');
     shopCard.closeShopCard();
@@ -850,6 +874,7 @@
 
   function resetPoiState() {
     poiSearch.reset();
+    setPoiView('filters');
     clearPoiNotice();
     removeOverlayList(state.poiOverlays);
     state.poiOverlays = [];
@@ -901,7 +926,9 @@
       if (token !== state.poiQueryToken) return;
       state.poiLoading = false;
       renderPoiMarkers();
+      setPoiView('results');
       renderPoiList();
+      if (els.poiResults) els.poiResults.scrollTop = 0;
       renderPoiPanel();
       renderStationList();
       fitOverlays('poi-shops');
@@ -919,7 +946,6 @@
       if (token !== state.poiQueryToken) return;
       state.poiLoading = false;
       state.debug.poiErrors.push(messageOf(err));
-      if (!Object.keys(state.poiShops).length) renderPoiPlaceholder();
       renderPoiPanel();
       setStatus('');
       showPoiNotice('周边查询失败：' + messageOf(err));
@@ -1397,6 +1423,7 @@
   function setResultView(view) {
     var expanded = view !== 'compact';
     state.poiDrawerOpen = view === 'poi';
+    if (!state.poiDrawerOpen && state.poiView === 'edit') setPoiView('results');
     if (els.resultBody) {
       els.resultBody.hidden = !expanded;
       els.resultToggle.textContent = expanded ? '收起' : '展开';
@@ -1407,7 +1434,7 @@
       els.routePanel.scrollTop = 0;
       if (els.routeLegend && state.focusedLeg < 0) els.routeLegend.scrollLeft = 0;
     }
-    if (view === 'poi' && !state.poiActive && els.poiPanel) els.poiPanel.scrollTop = 0;
+    if (view === 'poi' && !state.poiActive && els.poiFilters) els.poiFilters.scrollTop = 0;
     if (state.map) state.map.resize();
   }
 
@@ -1613,27 +1640,38 @@
         if (station) focusStation(station);
       });
     }
+    if (els.poiFilterToggle) {
+      els.poiFilterToggle.addEventListener('click', function () {
+        setPoiView(state.poiView === 'results' ? 'edit' : 'results');
+        if (state.map) state.map.resize();
+      });
+    }
+    function onPoiFilterChange() {
+      if (state.poiActive) resetPoiResults();
+      else {
+        clearPoiNotice();
+        if (state.poiView !== 'filters') setPoiView('filters');
+      }
+    }
     if (els.poiCategories) {
       els.poiCategories.addEventListener('change', function (event) {
         var input = event.target;
         if (!input.checked || input.value === state.poiCategory) return;
         state.poiCategory = input.value;
-        if (state.poiActive) resetPoiResults();
-        else clearPoiNotice();
+        onPoiFilterChange();
       });
     }
     if (els.poiWalking) {
       state.poiWalking = els.poiWalking.checked;
       els.poiWalking.addEventListener('change', function () {
         state.poiWalking = els.poiWalking.checked;
-        if (state.poiActive) resetPoiResults();
-        else clearPoiNotice();
+        onPoiFilterChange();
       });
     }
     if (els.poiRadius) {
       els.poiRadius.addEventListener('change', function () {
         state.poiRadius = Number(els.poiRadius.value) || 800;
-        if (state.poiActive) resetPoiResults();
+        onPoiFilterChange();
       });
     }
     if (els.poiQueryBtn) {
@@ -1745,6 +1783,11 @@
       stationList: $('station-list'),
       poiPanel: $('poi-panel'),
       poiOpenBtn: $('poi-open-btn'),
+      poiFilterToggle: $('poi-filter-toggle'),
+      poiFilterSummary: $('poi-filter-summary'),
+      poiFilterAction: $('poi-filter-action'),
+      poiFilters: $('poi-filters'),
+      poiResults: $('poi-results'),
       poiStats: $('poi-stats'),
       poiCategories: $('poi-categories'),
       poiRadius: $('poi-radius'),

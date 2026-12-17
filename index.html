@@ -347,7 +347,7 @@
     min-height: 0;
     border-top: 1px solid #e5e7eb;
   }
-  #route-panel, #poi-panel {
+  #route-panel, #poi-filters, #poi-results {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -511,7 +511,39 @@
   }
 
   /* 查周边 */
-  #poi-panel[hidden] { display: none; }
+  #poi-panel:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  #poi-filter-toggle:not([hidden]) {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 2px;
+    border: 0;
+    border-bottom: 1px solid #e5e7eb;
+    background: #fff;
+    color: #1f2937;
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  #poi-filter-action {
+    flex: none;
+    padding: 5px 9px;
+    border-radius: 8px;
+    color: #047857;
+    background: #ecfdf5;
+    font-weight: 600;
+  }
+  @media (max-width: 360px) {
+    #poi-filter-toggle:not([hidden]) { font-size: 12px; }
+  }
   .poi-stats { margin-bottom: 6px; color: #6b7280; font-size: 12px; }
   .poi-categories {
     display: grid;
@@ -893,29 +925,37 @@
     </div>
     <div id="result-body">
       <section id="poi-panel" aria-label="查周边" hidden>
-        <div class="poi-categories" id="poi-categories" role="radiogroup" aria-label="地点品类"></div>
-        <label class="poi-walking">
-          <input type="checkbox" id="poi-walking" checked />
-          同时搜索步行沿途
-          <small>路线两侧各 200 米，最多补查 3 次</small>
-        </label>
-        <div class="poi-controls">
-          <label>站点半径
-            <select id="poi-radius">
-              <option value="400">400m</option>
-              <option value="800" selected>800m</option>
-              <option value="1200">1200m</option>
-              <option value="2000">2000m</option>
-            </select>
+        <button id="poi-filter-toggle" type="button" aria-controls="poi-filters" aria-expanded="false" hidden>
+          <span id="poi-filter-summary"></span>
+          <span id="poi-filter-action">筛选</span>
+        </button>
+        <div id="poi-filters">
+          <div class="poi-categories" id="poi-categories" role="radiogroup" aria-label="地点品类"></div>
+          <label class="poi-walking">
+            <input type="checkbox" id="poi-walking" checked />
+            同时搜索步行沿途
+            <small>路线两侧各 200 米，最多补查 3 次</small>
           </label>
-          <button type="button" id="poi-query-btn">查询周边</button>
+          <div class="poi-controls">
+            <label>站点半径
+              <select id="poi-radius">
+                <option value="400">400m</option>
+                <option value="800" selected>800m</option>
+                <option value="1200">1200m</option>
+                <option value="2000">2000m</option>
+              </select>
+            </label>
+            <button type="button" id="poi-query-btn">查询周边</button>
+          </div>
         </div>
-        <div id="poi-notice" hidden>
-          <span id="poi-notice-text" role="alert"></span>
-          <button type="button" id="poi-retry" class="station-load" hidden>重试失败站点</button>
+        <div id="poi-results" hidden>
+          <div id="poi-notice" hidden>
+            <span id="poi-notice-text" role="alert"></span>
+            <button type="button" id="poi-retry" class="station-load" hidden>重试失败站点</button>
+          </div>
+          <div class="poi-stats" id="poi-stats" hidden></div>
+          <ul class="poi-list" id="poi-list"></ul>
         </div>
-        <div class="poi-stats" id="poi-stats" hidden></div>
-        <ul class="poi-list" id="poi-list"></ul>
       </section>
       <div id="route-panel">
         <div id="result-summary"></div>

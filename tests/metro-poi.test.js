@@ -86,7 +86,8 @@ function walkingQuery(segments, respond) {
   const els = {};
   for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'error', 'error-text',
     'poi-notice', 'poi-notice-text', 'poi-retry', 'poi-list', 'poi-walking', 'poi-panel',
-    'poi-open-btn', 'poi-query-btn', 'poi-stats', 'shop-card', 'result-body', 'route-panel']) {
+    'poi-open-btn', 'poi-query-btn', 'poi-stats', 'shop-card', 'result-body', 'route-panel',
+    'poi-filter-toggle', 'poi-filter-action', 'poi-filter-summary', 'poi-filters', 'poi-results']) {
     els[id] = { classList: { add() {} }, addEventListener(event, handler) { this[event] = handler; },
       setAttribute(key, value) { this[key] = value; } };
   }
@@ -112,6 +113,54 @@ function walkingQuery(segments, respond) {
   };
   return { app, s, els, calls, travelTime };
 }
+
+test('查询完成才折叠筛选，查看条件不重查，改条件和切换方案都回到表单', async () => {
+  const { app, els, calls } = walkingQuery([ride(a, b, 600)]);
+  const toggle = els['poi-filter-toggle'], filters = els['poi-filters'], results = els['poi-results'];
+  assert.equal(toggle.hidden, true);
+  assert.equal(results.hidden, true);
+  await app.runPoiForKeys();
+  assert.equal(filters.hidden, true);
+  assert.equal(results.hidden, false);
+  assert.equal(els['poi-filter-summary'].textContent, '住宿 · 400米 · 含步行沿途');
+  assert.match(els['poi-list'].innerHTML, /没有找到符合条件/);
+  const count = calls.length;
+  toggle.click();
+  assert.equal(toggle['aria-expanded'], 'true');
+  assert.equal(results.hidden, true);
+  assert.equal(els['poi-filter-action'].textContent, '返回结果');
+  toggle.click();
+  assert.equal(toggle['aria-expanded'], 'false');
+  toggle.click();
+  els['poi-walking'].checked = false;
+  els['poi-walking'].change();
+  assert.equal(calls.length, count);
+  assert.equal(toggle.hidden, true);
+  assert.equal(filters.hidden, false);
+  await app.runPoiForKeys();
+  assert.equal(els['poi-filter-summary'].textContent, '住宿 · 400米 · 仅站点周边');
+  app.resetPoiState();
+  assert.equal(toggle.hidden, true);
+  assert.equal(results.hidden, true);
+  assert.equal(filters.hidden, false);
+});
+
+test('全部站点查询失败时直接显示重试，重试成功后展示店铺', async () => {
+  let fail = true;
+  const { app, els } = walkingQuery([ride(a, b, 600)], (pt, radius, done) => {
+    if (fail) done('error', 'NETWORK_ERROR');
+    else done('complete', { poiList: { pois: [{ id: 'hotel', name: '测试酒店', location: pt }] } });
+  });
+  await app.runPoiForKeys();
+  assert.equal(els['poi-results'].hidden, false);
+  assert.equal(els['poi-retry'].hidden, false);
+  assert.doesNotMatch(els['poi-list'].innerHTML, /没有找到/);
+  fail = false;
+  els['poi-retry'].click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(els['poi-notice'].hidden, true);
+  assert.match(els['poi-list'].innerHTML, /测试酒店/);
+});
 
 test('底部收起后可直接查周边，异步返回不重开面板，切换方案详情保留已有结果', async () => {
   let finish;
@@ -366,6 +415,8 @@ test('补查时关闭开关，旧结果不写入缓存，也不再查询后续�
   finish();
   await pending;
   assert.equal(calls.length, 1);
+  assert.equal(els['poi-filters'].hidden, false);
+  assert.equal(els['poi-results'].hidden, true);
   assert.deepEqual(Object.keys(s.poiShops), []);
   assert.deepEqual(Object.keys(s.poiCache), []);
   assert.equal(s.poiFailures.size, 0);

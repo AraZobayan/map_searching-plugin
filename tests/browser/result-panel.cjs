@@ -17,6 +17,14 @@ async function check(browser, width, height, mobile) {
     s.map = { add() {}, remove() {}, resize() {}, getZoom() { return 12; }, setFitView() {} };
     s.AMap = {
       Pixel: class {}, Marker: class { on() {} }, Polyline: class { hide() {} show() {} },
+      PlaceSearch: class {
+        searchNearBy(keyword, center, radius, done) {
+          const pois = Array.from({ length: 20 }, (_, i) => ({
+            id: 'hotel-' + i, name: '沿线酒店' + i, typecode: '100100', location: center,
+          }));
+          done('complete', { poiList: { pois } });
+        }
+      },
       LngLat: class {
         constructor(lng, lat) { this.lng = lng; this.lat = lat; }
         getLng() { return this.lng; }
@@ -72,6 +80,35 @@ async function check(browser, width, height, mobile) {
   const query = await el('#poi-query-btn').boundingBox();
   const panel = await el('#poi-panel').boundingBox();
   assert.ok(query.y >= panel.y && query.y + query.height <= panel.y + panel.height);
+  await el('#poi-query-btn').tap();
+  const toggle = el('#poi-filter-toggle'), list = el('#poi-results');
+  await toggle.waitFor({ state: 'visible', timeout: 4000 });
+  assert.ok(await el('#poi-filters').isHidden());
+  assert.equal(await el('#poi-filter-summary').textContent(), '住宿 · 800米 · 含步行沿途');
+  assert.equal(await el('.poi-item').count(), 20);
+  const first = await el('.poi-item').first().boundingBox();
+  assert.ok(first.y >= (await list.boundingBox()).y && first.y < height);
+  await list.evaluate(node => { node.scrollTop = 190; });
+  await toggle.tap();
+  assert.ok(await list.isHidden());
+  assert.equal(await el('#poi-filter-action').textContent(), '返回结果');
+  await toggle.tap();
+  assert.equal(await list.evaluate(node => node.scrollTop), 190);
+  await el('#result-toggle').tap();
+  await checkBar();
+  await el('#poi-open-btn').tap();
+  assert.ok(await list.isVisible());
+  await toggle.tap();
+  await el('#poi-radius').selectOption('2000');
+  assert.ok(await toggle.isHidden());
+  assert.equal(await el('.poi-item').count(), 0);
+  await el('#poi-categories input[value="面包烘焙"]').tap();
+  await el('#poi-walking').uncheck();
+  await el('#poi-query-btn').tap();
+  await list.waitFor({ state: 'visible', timeout: 4000 });
+  assert.equal(await el('#poi-filter-summary').textContent(), '面包烘焙 · 2000米 · 仅站点周边');
+  assert.ok((await toggle.boundingBox()).height <= 46);
+  assert.match(await list.innerText(), /没有找到符合条件/);
   await el('#poi-open-btn').tap();
   await el('.plan-item').last().tap();
   assert.equal(await el('#result-title').textContent(), '方案 4/4');
