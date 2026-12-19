@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>沿线找店 · 第五阶段离线自检</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f4f7fb; color: #17243b; font: 15px/1.6 system-ui, sans-serif; }
+  main { width: min(100%, 710px); margin: auto; padding: 32px 16px; }
+  header { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  h1 { margin: 4px 0; font-size: 24px; }
+  small { font-weight: 600; color: #1d4ed8; }
+  button { border: 0; background: #1d4ed8; border-radius: 10px; color: white; padding: 0 15px;
+    min-height: 44px; font: inherit; flex: none; cursor: pointer; }
+  p { color: #475569; margin: 6px 0 18px; }
+  ol { margin: 0; padding: 0; list-style: none; background: white; border: 1px solid #e2e8f0;
+    border-radius: 16px; overflow: hidden; }
+  li { padding: 14px 16px; }
+  li + li { border-top: 1px solid #e2e8f0; }
+  li span { display: block; color: #475569; font-size: 14px; }
+  li b { float: right; margin-left: 8px; color: #047857; }
+  .fail { color: #b91c1c; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><small>沿线找店 · 第五阶段</small><h1 id="summary" role="status">正在检查…</h1></div>
+    <button type="button" onclick="location.reload()">重新检查</button>
+  </header>
+  <p>使用本地模拟站点和店铺，运行项目的实际代码。不读取密钥，不请求高德，也不会拨打电话。</p>
+  <ol id="checks"></ol>
+</main>
+<!-- 提供真实事件绑定所需的最小页面，不加载城市选择器或地图 SDK。 -->
+<div hidden>
+  <button id="search-btn"></button><button id="result-toggle"></button><button id="fit-btn"></button>
+  <div id="result"><div id="result-body"><div id="plan-list"></div><div id="route-legend"></div></div></div>
+  <div id="poi-panel"><div id="poi-stats"></div><ul id="poi-list"></ul></div>
+  <div id="shop-card-rows"></div>
+</div>
+<script src="../travel-time.js"></script>
+<script src="../route-stations.js"></script>
+<script src="../memory-cache.js"></script>
+<script src="../line-search.js"></script>
+<script src="../walking-poi.js"></script>
+<script src="../poi-store.js"></script>
+<script src="../poi-categories.js"></script>
+<script src="../poi-search.js"></script>
+<script src="../shop-card.js"></script>
+<script src="../debug-panel.js"></script>
+<script src="../map-renderer.js"></script>
+<script src="../result-panel.js"></script>
+<script src="../app.js"></script>
+<script src="phase5.js"></script>
+</body>
+</html>

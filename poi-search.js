@@ -5,7 +5,8 @@ window.createMetroPoiSearch = function (options) {
   var { getAMap, toArrayLike, toLngLat, poiCategories, travelTime, walkingPoi,
     poiStationKey, poiStore, messageOf, getDebug } = options;
   var queryToken = 0;
-  var cache = {};
+  var cache = window.createMetroCache(128);
+  var walkPoints = new Set();
   var failures = new Map();
   var queried = {};
   var currentLegs = [];
@@ -13,6 +14,7 @@ window.createMetroPoiSearch = function (options) {
   function reset() {
     queryToken += 1;
     currentLegs = [];
+    walkPoints.clear();
     failures.clear();
     queried = {};
     poiStore.clear();
@@ -168,7 +170,7 @@ window.createMetroPoiSearch = function (options) {
   async function ensurePoiForTarget(target, category, radius, city) {
     var token = queryToken;
     var cacheKey = poiCacheKey(city, target, category, radius);
-    var result = cache[cacheKey];
+    var result = cache.get(cacheKey);
     if (result) {
       getDebug().poiCacheHits = (getDebug().poiCacheHits || 0) + 1;
     } else {
@@ -178,9 +180,10 @@ window.createMetroPoiSearch = function (options) {
         getDebug().poiErrors.push(target.name + '：' + (result.info || result.status));
         return result;
       }
-      cache[cacheKey] = result;
+      cache.set(cacheKey, result);
     }
     if (target.walkRadius) {
+      walkPoints.add(poiStationKey(target));
       // 同一个搜索圆可能用于不同方案，缓存命中时也要按本次折线过滤。
       poiStore.merge(result.pois.filter(function (poi) {
         return walkingPoi.match(poi, currentLegs);
@@ -285,6 +288,7 @@ window.createMetroPoiSearch = function (options) {
     begin, query, reset, selectKeyStations, failedTargets,
     ensurePoiForTarget, searchPoisNearStation, extractPois, poiCacheKey,
     get walkLegs() { return currentLegs; },
+    get walkPointCount() { return walkPoints.size; },
     get token() { return queryToken; },
     get queried() { return queried; },
     cache, failures,

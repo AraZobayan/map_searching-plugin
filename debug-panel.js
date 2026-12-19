@@ -142,8 +142,8 @@ window.createMetroDebugPanel = function (options) {
     lines.push('周边：本次消耗 ' + (d.poiRequests || 0) + ' 次周边搜索，缓存命中 ' +
       (d.poiCacheHits || 0) + ' 次；关键站 ' + (d.poiKeyCount || 0) +
       (d.poiKeyTruncated ? '（超过 8 已截断）' : '') +
-      '；店铺 ' + (d.poiShopCount || 0) + ' 家，覆盖 ' + (d.poiCoveredStations || 0) +
-      ' 站；补充段外站点 ' + (d.poiFullLineStations || 0));
+      '；店铺 ' + (d.poiShopCount || 0) + ' 家，已查询 ' + (d.poiCoveredStations || 0) +
+      ' 站，步行补查 ' + (d.poiWalkPointCount || 0) + ' 个点；补充段外站点 ' + (d.poiFullLineStations || 0));
     var entryRendered = !!(els.poiOpenBtn && !els.poiOpenBtn.hidden && state.selectedPlanIndex >= 0);
     lines.push('查周边入口：' + (entryRendered ? '已渲染' : '未渲染') +
       (entryRendered ? (state.poiDrawerOpen ? '（抽屉展开）' : '（抽屉收起）') : ''));

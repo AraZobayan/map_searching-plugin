@@ -29,9 +29,43 @@ function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
     },
   };
   app.state.debug.poiErrors = [];
-  return { app, requests, travelTime: context.window.MetroTravelTime,
+  return { app, requests, travelTime: context.window.MetroTravelTime, createCache: context.window.createMetroCache,
     cities: context.window.MetroCities, picker: context.window.MetroCityPicker };
 }
+
+test('缓存更新和读取都提升优先级，整线、周边和步行的容量独立', async () => {
+  const { app, createCache } = loadApp();
+  const cache = createCache(2);
+  cache.set('a', 1);
+  cache.set('b', 2);
+  assert.equal(cache.get('a'), 1);
+  cache.set('c', 3);
+  assert.equal(cache.get('b'), undefined);
+  cache.set('a', 4);
+  cache.set('d', 5);
+  assert.equal(cache.get('a'), 4);
+  assert.equal(cache.get('c'), undefined);
+  assert.equal(cache.size, 2);
+  for (let i = 0; i < 150; i++) {
+    app.state.lineCache.set(i, i);
+    app.state.poiCache.set(i, i);
+  }
+  assert.equal(app.state.lineCache.size, 64);
+  assert.equal(app.state.poiCache.size, 128);
+  const { app: details, s, calls } = shopCardPage();
+  s.dest = end;
+  const view = async i => {
+    const before = calls.length;
+    details.openShopCard(stop('测试店', 120 + i / 10000));
+    if (calls.length > before) calls.at(-1).callback('complete', { routes: [{ time: 60, distance: 80 }] });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  for (let i = 0; i < 257; i++) await view(i);
+  await view(1);
+  assert.equal(calls.length, 257);
+  await view(0);
+  assert.equal(calls.length, 258);
+});
 
 test('城市清单有唯一的六位区划码、有效中心点和本地搜索索引', () => {
   const { cities, picker } = loadApp();
@@ -300,7 +334,44 @@ test('调试按钮用当前线路检查所有来源，排除近似线路名且�
   assert.match(report, /站点：A → B$/);
   assert.equal(button.disabled, false);
   assert.equal(s.debug.viaCollectCalls, 1);
-  assert.deepEqual(Object.keys(s.lineCache), []);
+  assert.equal(s.lineCache.size, 0);
+});
+
+test('重复乘车按实际顺序展示，取站表仍只用两个线路名，缺失耗时不显示一分钟', () => {
+  const { app } = loadApp();
+  const plan = { segments: [ride(a, b, 60), walk([b.lng, b.lat], [c.lng, c.lat]),
+    { ...ride(c, end, 60), instruction: '乘坐2号线(上行)' }, ride(end, a, 60)] };
+  const meta = app.planMetaParts(plan);
+  assert.deepEqual(Array.from(meta.lines), ['1号线', '2号线', '1号线']);
+  assert.deepEqual(Array.from(meta.parts), ['耗时未知', '换乘 2 次']);
+  assert.deepEqual(Array.from(app.planLineNames(plan)), ['1号线', '2号线']);
+  for (const time of [null, 0, -12, '未知', Infinity]) {
+    assert.equal(app.planMetaParts({ ...plan, time }).parts[0], '耗时未知');
+  }
+});
+
+test('300 家店补查 5 家只新增 5 个标记，合并旧编号只移除重复标记', () => {
+  const { app, s } = walkingQuery([ride(a, b, 60)]);
+  const removed = [];
+  let created = 0;
+  s.map.remove = markers => removed.push(...markers);
+  s.AMap.Marker = class { constructor() { created++; } on() {} };
+  const shop = i => ({ id: String(i), name: '店' + i, address: '门牌' + i, lng: 120 + i / 10000, lat: 30 });
+  app.mergePoiShops(Array.from({ length: 300 }, (_, i) => shop(i)), a);
+  app.renderPoiMarkers();
+  const original = s.poiOverlays.slice();
+  app.mergePoiShops(Array.from({ length: 305 }, (_, i) => shop(i)), b);
+  app.renderPoiMarkers();
+  assert.equal(created, 305);
+  assert.equal(removed.length, 0);
+  assert.ok(original.every((marker, i) => marker === s.poiOverlays[i]));
+  app.mergePoiShops([{ ...shop(0), id: '1' }], b);
+  app.renderPoiMarkers();
+  assert.deepEqual(removed, [original[1]]);
+  assert.equal(new Set(s.overlays).size, 304);
+  app.resetPoiResults();
+  assert.equal(s.overlays.length, 0);
+  assert.equal(removed.length, 305);
 });
 
 test('首段、换乘和末段补查真实步行折线，去重后只用实际车站估算通勤', async () => {
@@ -323,7 +394,8 @@ test('首段、换乘和末段补查真实步行折线，去重后只用实际�
   assert.ok(calls.slice(0, 4).every(c => c.radius === 400));
   assert.equal(Object.keys(s.poiQueried).length, 4);
   assert.equal(s.poiOverlays.length, 4);
-  assert.equal(s.debug.poiCoveredStations, 1);
+  assert.equal(s.debug.poiCoveredStations, 4);
+  assert.match(els['poi-stats'].textContent, /已查询 4 个站 · 步行补查 3 个点/);
   assert.equal(s.poiShops.station.stationName, 'A');
   assert.equal(s.poiShops.station.walkMatch.label, '出发步行段');
   assert.equal(s.poiShops.first.commuteStationName, 'A');
@@ -418,7 +490,7 @@ test('补查时关闭开关，旧结果不写入缓存，也不再查询后续�
   assert.equal(els['poi-filters'].hidden, false);
   assert.equal(els['poi-results'].hidden, true);
   assert.deepEqual(Object.keys(s.poiShops), []);
-  assert.deepEqual(Object.keys(s.poiCache), []);
+  assert.equal(s.poiCache.size, 0);
   assert.equal(s.poiFailures.size, 0);
 });
 
@@ -627,8 +699,10 @@ test('查周边只补灰色段外站点，加载单站和清理结果都不改�
   assert.deepEqual(Array.from(markers, item => item.options.title), ['东站', '西站']);
   assert.ok(markers.every(item => item.options.content.includes('mk-line')));
   assert.equal(s.poiQueried[west.key], undefined);
-  app.loadPoiForStationByKey(west.key);
-  await new Promise(resolve => setImmediate(resolve));
+  let focused;
+  s.map.setZoomAndCenter = (zoom, center) => { focused = [zoom, ...center]; };
+  await app.loadPoiForStationByKey(west.key);
+  assert.deepEqual(focused, [15, west.lng, west.lat]);
   assert.equal(s.poiQueried[west.key], true);
   assert.equal(calls.at(-1).center.lng, west.lng);
   assert.equal(s.overlays.length, original.length + 2);
@@ -741,7 +815,7 @@ test('线路查询失败后可重查，跨方案共享在途和成功的整线�
   const load = context => app.loadLineStations('本市', '本市', '1号线', context);
   const first = {};
   assert.equal((await load(first)).status, 'miss');
-  assert.deepEqual(Object.keys(app.state.lineCache), []);
+  assert.equal(app.state.lineCache.size, 0);
   offline = false;
   const previous = calls;
   const waiting = [load(first), load(first), load({})];
@@ -750,6 +824,53 @@ test('线路查询失败后可重查，跨方案共享在途和成功的整线�
   for (const info of await Promise.all(waiting)) assert.equal(info.stations.length, 2);
   assert.equal((await load({})).source, 'LineSearch');
   assert.equal(calls, previous + 1);
+});
+
+test('切换后停止旧方案的备用来源和后续线路，已完成的整线仍能复用', async () => {
+  for (const hit of [false, true]) {
+    const { app } = loadApp();
+    let active = true, finish;
+    const sent = [];
+    app.state.AMap.LineSearch = class {
+      search(keyword, done) {
+        sent.push(keyword);
+        if (sent.length === 1) finish = done;
+        else done('no_data', {});
+      }
+    };
+    const context = {};
+    const query = app.loadAllLineStations('本市', '本市', ['地铁1号线', '地铁2号线'], context, () => active);
+    active = false;
+    finish(hit ? 'complete' : 'error', { lineInfo: [{ name: '地铁1号线', stations: [a, b] }] });
+    await query;
+    assert.deepEqual(sent, ['地铁1号线']);
+    assert.equal(app.state.lineCache.size, hit ? 1 : 0);
+    if (hit) await app.loadLineStations('本市', '本市', '地铁1号线', {});
+    else await app.loadLineStations('本市', '本市', '地铁1号线', context);
+    assert.equal(sent.length === 1, hit);
+  }
+});
+
+test('A → B → A 可继续使用还在等待的线路请求，不受旧选择的失效标记影响', async () => {
+  const { app } = loadApp();
+  const sent = [];
+  let finish;
+  app.state.AMap.LineSearch = class {
+    search(keyword, done) {
+      sent.push(keyword);
+      if (sent.length === 1) finish = done;
+      else done('complete', { lineInfo: [{ name: '地铁1号线', stations: [a, b] }] });
+    }
+  };
+  const context = {};
+  let active = true;
+  const first = app.loadAllLineStations('本市', '本市', ['地铁1号线'], context, () => active);
+  active = false;
+  const again = app.loadAllLineStations('本市', '本市', ['地铁1号线'], context, () => true);
+  finish('no_data', {});
+  const [, result] = await Promise.all([first, again]);
+  assert.equal(result['地铁1号线'].status, 'hit');
+  assert.deepEqual(sent, ['地铁1号线', '本地铁1号线']);
 });
 
 test('同一条线路的范围搜索仅复用于原方案，切换方案后重查对应路段', async () => {
@@ -777,7 +898,7 @@ test('同一条线路的范围搜索仅复用于原方案，切换方案后重�
   assert.deepEqual(Array.from(other.stations, item => item.name), ['C', 'D']);
   assert.equal(await load(first, [a, b]), one);
   assert.equal(calls, 2);
-  assert.deepEqual(Object.keys(app.state.lineCache), []);
+  assert.equal(app.state.lineCache.size, 0);
 });
 
 function endpointForm(t) {
@@ -1272,6 +1393,17 @@ function shopCardPage() {
   };
   return { app, s, els, calls };
 }
+
+test('多部电话按中英文分隔符分别拨号，分机和不完整号码仅作为文字', () => {
+  const { app, els } = shopCardPage();
+  const raw = ['021-12345678；021-87654321', '138 0000 0000', '1234', '021-12345678转9'];
+  const [shop] = app.extractPois({ poiList: { pois: [{ name: '酒店', location: [120, 30], tel: raw }] } }, a);
+  app.renderShopRows(shop);
+  const cells = els['shop-card-rows'].children.filter(row => row.children[0].textContent === '电话')
+    .map(row => row.children[1]);
+  assert.deepEqual(cells.map(cell => cell.children[0]?.href || cell.textContent),
+    ['tel:02112345678', 'tel:02187654321', 'tel:13800000000', '1234', '021-12345678转9']);
+});
 
 test('先后打开两家店，迟到的步行路线不改变当前店铺的详情和复制内容', async () => {
   const { app, s, els, calls } = shopCardPage();

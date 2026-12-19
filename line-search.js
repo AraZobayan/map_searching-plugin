@@ -4,7 +4,7 @@ window.createMetroLineSearch = function (options) {
 
   var { routeParser, getAMap, messageOf, onCollect } = options;
   var toArrayLike = routeParser.toArrayLike;
-  var lineCache = {};
+  var lineCache = window.createMetroCache(64);
 
   function lineCacheKey(city, lineName) {
     return String(city || '') + '|' + lineName;
@@ -288,7 +288,7 @@ window.createMetroLineSearch = function (options) {
   }
 
   // 按 1→2→3→4 依次尝试四种来源；主流程命中即停，测试按钮 runAll=true 全跑一遍
-  function collectViaStations(city, cityName, lineName, context, runAll) {
+  function collectViaStations(city, cityName, lineName, context, runAll, isCurrent) {
     if (onCollect) onCollect();
     var keywords = lineNameCandidates(cityName, lineName);
     var sources = [
@@ -335,6 +335,9 @@ window.createMetroLineSearch = function (options) {
       var keywordIndex = 0;
 
       function nextKeyword() {
+        if (isCurrent && !isCurrent()) {
+          return Promise.resolve({ status: 'cancelled', stations: [], attempts: attempts });
+        }
         if (keywordIndex >= source.keywords.length) {
           sourceIndex += 1;
           return nextSource();
@@ -392,38 +395,45 @@ window.createMetroLineSearch = function (options) {
   // 备用来源可能只查了方案的外接矩形，站序也依赖当前路径。
   // 按方案保留其请求，方案释放后缓存随之释放。失败和未命中不保留。
   var planLineRequests = new WeakMap();
-  function loadLineStations(city, cityName, lineName, context) {
+  function loadLineStations(city, cityName, lineName, context, isCurrent) {
     var cacheKey = lineCacheKey(city, lineName);
-    if (lineCache[cacheKey]) return Promise.resolve(lineCache[cacheKey]);
+    var cached = lineCache.get(cacheKey);
+    if (cached) return Promise.resolve(cached);
     var scope = (context && context.plan) || context || lineCache;
     var requests = planLineRequests.get(scope);
     if (!requests) {
       requests = new Map();
       planLineRequests.set(scope, requests);
     }
-    if (requests.has(cacheKey)) return requests.get(cacheKey);
-    var request = collectViaStations(city, cityName, lineName, context, false).then(function (result) {
+    var pending = requests.get(cacheKey);
+    if (pending) {
+      // A → B → A 时，仍在进行的同方案请求随新的选择继续。
+      pending.isCurrent = isCurrent;
+      return pending.promise;
+    }
+    pending = { isCurrent: isCurrent };
+    pending.promise = collectViaStations(city, cityName, lineName, context, false, function () {
+      return !pending.isCurrent || pending.isCurrent();
+    }).then(function (result) {
       var info = Object.assign({ lineName: lineName }, result);
-      if (info.status === 'hit' && info.source === 'LineSearch') lineCache[cacheKey] = info;
+      if (info.status === 'hit' && info.source === 'LineSearch') lineCache.set(cacheKey, info);
       if (info.status !== 'hit' || !context || info.source === 'LineSearch') requests.delete(cacheKey);
       return info;
     }).catch(function (err) {
       requests.delete(cacheKey);
       throw err;
     });
-    requests.set(cacheKey, request);
-    return request;
+    requests.set(cacheKey, pending);
+    return pending.promise;
   }
 
-  function loadAllLineStations(city, cityName, lineNames, context) {
+  async function loadAllLineStations(city, cityName, lineNames, context, isCurrent) {
     var map = {};
-    return (lineNames || []).reduce(function (chain, lineName) {
-      return chain.then(function () {
-        return loadLineStations(city, cityName, lineName, context).then(function (info) {
-          map[lineName] = info;
-        });
-      });
-    }, Promise.resolve()).then(function () { return map; });
+    for (var lineName of lineNames || []) {
+      if (isCurrent && !isCurrent()) break;
+      map[lineName] = await loadLineStations(city, cityName, lineName, context, isCurrent);
+    }
+    return map;
   }
 
   return {

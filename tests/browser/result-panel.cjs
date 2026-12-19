@@ -38,7 +38,7 @@ async function check(browser, width, height, mobile) {
       const line = i === 1 ? '地铁10号线' : '地铁11号线';
       const transit = { path: [[on.lng, on.lat], [off.lng, off.lat]] };
       if (i % 2 === 0) return { transit_mode: 'WALK', transit };
-      s.lineCache['|' + line] = { stations: [on, off], status: 'hit', source: 'LineSearch' };
+      s.lineCache.set('|' + line, { stations: [on, off], status: 'hit', source: 'LineSearch' });
       return { transit_mode: 'SUBWAY', instruction: '乘坐' + line + '(上行)',
         transit: { ...transit, on_station: on, off_station: off } };
     });
@@ -69,7 +69,8 @@ async function check(browser, width, height, mobile) {
   if (mobile) assert.ok((await legend.boundingBox()).height <= 48);
   await el('[data-leg="4"]').tap();
   assert.equal(await el('[data-leg="4"]').getAttribute('aria-pressed'), 'true');
-  await el('[data-leg="-1"]').tap();
+  await el('#fit-btn').tap();
+  assert.equal(await el('[data-leg="-1"]').getAttribute('aria-pressed'), 'true');
   await el('#result-toggle').tap();
   await checkBar();
   await el('#poi-open-btn').tap();
@@ -98,6 +99,12 @@ async function check(browser, width, height, mobile) {
   await checkBar();
   await el('#poi-open-btn').tap();
   assert.ok(await list.isVisible());
+  await el('#poi-open-btn').tap();
+  await el('.plan-selected').tap();
+  await checkBar();
+  await el('#poi-open-btn').tap();
+  assert.equal(await el('.poi-item').count(), 20);
+  assert.equal(await list.evaluate(node => node.scrollTop), 190);
   await toggle.tap();
   await el('#poi-radius').selectOption('2000');
   assert.ok(await toggle.isHidden());

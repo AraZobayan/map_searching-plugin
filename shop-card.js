@@ -60,10 +60,7 @@ window.createMetroShopCard = function (options) {
     if (shop.rating) appendShopRow('评分', shop.rating);
     if (shop.cost) appendShopRow('人均', formatPoiCost(shop.cost));
     if (shop.openTime) appendShopRow('营业时间', shop.openTime);
-    if (shop.tel) {
-      var digits = String(shop.tel).replace(/[^\d+]/g, '');
-      appendShopRow('电话', shop.tel, digits.length >= 3 ? 'tel:' + digits : null);
-    }
+    if (shop.tel) renderPhones(shop.tel);
     if (shop.address) appendShopRow('地址', shop.address);
     if (shop.walkMatch) appendShopRow('步行沿途', walkMatchText(shop.walkMatch));
     if (shop.stationName) {
@@ -94,20 +91,36 @@ window.createMetroShopCard = function (options) {
     }
   }
 
+  function renderPhones(tel) {
+    var seen = new Set();
+    String(tel).split(/[;；,，、/／|\n]+/).forEach(function (part) {
+      var text = part.trim();
+      if (!text || seen.has(text)) return;
+      seen.add(text);
+      var number = text.normalize('NFKC').replace(/[\s()-]/g, '');
+      // 保留分机、说明或多个号码挤在一起的原文，避免拼成错误的拨号链接。
+      var valid = /^(?:\+\d{7,15}|\d{7,12})$/.test(number) && !/\d{7,}\s+\d{7,}/.test(text);
+      appendShopRow('电话', text, valid ? 'tel:' + number : null);
+    });
+  }
+
   function walkingLegText(route, estimate) {
     if (!route) return '按直线距离估算约 ' + estimate + ' 分钟';
     return '按高德路线约 ' + route.minutes + ' 分钟 · ' + formatDistance(route.distance);
   }
 
   // 同一对坐标复用在途和成功的请求，失败后重新打开详情可重试。
-  var walkingRoutes = new Map();
+  var walkingRoutes = window.createMetroCache(256);
+  var pendingWalks = new Map();
   function checkWalkingRoute(from, to) {
     if (!from || !to || ![from.lng, from.lat, to.lng, to.lat].every(Number.isFinite)) {
       return Promise.resolve(null);
     }
     if (from.lng === to.lng && from.lat === to.lat) return Promise.resolve({ minutes: 0, distance: 0 });
     var key = [from.lng, from.lat, to.lng, to.lat].join(',');
-    if (walkingRoutes.has(key)) return walkingRoutes.get(key);
+    var cached = walkingRoutes.get(key);
+    if (cached) return Promise.resolve(cached);
+    if (pendingWalks.has(key)) return pendingWalks.get(key);
     var request = new Promise(function (resolve) {
       var timer = setTimeout(function () { resolve(null); }, 10000);
       try {
@@ -126,10 +139,11 @@ window.createMetroShopCard = function (options) {
         resolve(null);
       }
     }).then(function (route) {
-      if (!route) walkingRoutes.delete(key);
+      pendingWalks.delete(key);
+      if (route) walkingRoutes.set(key, route);
       return route;
     });
-    walkingRoutes.set(key, request);
+    pendingWalks.set(key, request);
     return request;
   }
 

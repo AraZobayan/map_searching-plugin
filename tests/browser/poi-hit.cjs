@@ -10,6 +10,31 @@ const root = path.resolve(__dirname, '../..');
 const baseline = process.argv[2];
 const screenshotDir = path.join(root, 'assets/media/poi-hit', baseline ? 'before' : 'after');
 
+// 只使用 SDK 的地图和覆盖物，不调用路线或周边搜索。远站比测试店铺离路线更远。
+async function checkRouteFrame(page) {
+  await page.evaluate(() => {
+    const app = window.__metroPoiDebug;
+    const walk = (a, b) => ({ transit_mode: 'WALK', transit: { path: [[a, 22.55], [b, 22.55]] } });
+    app.render({
+      origin: { name: '起点', lng: 114.03, lat: 22.55 }, dest: { name: '终点', lng: 114.05, lat: 22.55 },
+      plans: [{ time: 1200, segments: [walk(114.03, 114.04), walk(114.04, 114.05)] }],
+    });
+    app.state.poiStations = [{ name: '远站', key: 'far', lng: 114.7, lat: 22.55 }];
+    app.drawFullLineStage();
+    app.mergePoiShops([{ id: 'outside', name: '测试店铺', category: '美食', lng: 114.18, lat: 22.55 }]);
+    app.renderPoiMarkers();
+    app.fitOverlays('poi-shops');
+  });
+  await page.waitForFunction(() => Math.abs(window.__map.getCenter().getLng() - 114.105) < 0.025);
+  const before = await page.evaluate(() => window.__map.getZoom());
+  await page.locator('[data-leg="1"]').click();
+  await page.locator('#fit-btn').click();
+  await page.waitForFunction(zoom => window.__map.getZoom() > zoom &&
+    Math.abs(window.__map.getCenter().getLng() - 114.04) < 0.01, before);
+  assert.equal(await page.locator('[data-leg="-1"]').getAttribute('aria-pressed'), 'true');
+  console.log('route frame: excluded distant stops, restored whole trip');
+}
+
 async function check(browser, input) {
   const context = await browser.newContext({ viewport: { width: 960, height: 760 }, hasTouch: input === 'touch' });
   const page = await context.newPage();
@@ -124,6 +149,7 @@ async function check(browser, input) {
       assert.equal(await dots.count(), 0);
       assert.equal(await page.locator('#poi-list .poi-item').count(), 0);
       console.log(input, 'city switch: cancelled preserves shops, confirmed clears shops');
+      await checkRouteFrame(page);
     }
     console.log(input, 'west/east/isolated edge:', results.join(' / '), 'errors:', errors.length);
     return { results, errors };
