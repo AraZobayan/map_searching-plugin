@@ -428,7 +428,8 @@ body {
   border-color: #2563eb;
   color: #1d4ed8;
 }
-#route-legend i { flex: 0 0 22px; border-top-width: 4px; }
+/* 显式指定色条宽度，让按钮计算内容宽度时也计入空的 i 元素。 */
+#route-legend i { width: 22px; flex: none; border-top-width: 4px; }
 #route-legend button span { overflow-wrap: anywhere; }
 @media (max-width: 659px), (max-height: 480px) {
   #route-legend {
@@ -437,7 +438,16 @@ body {
     overscroll-behavior-x: contain;
     white-space: nowrap;
   }
-  #route-legend button, .route-only { flex: none; max-width: none; }
+  #route-legend button, .route-only {
+    flex: none;
+    width: max-content;
+    max-width: none;
+    white-space: nowrap;
+  }
+  #route-legend button span, .route-only span {
+    flex: none;
+    overflow-wrap: normal;
+  }
 }
 
 .plan { padding: 8px 0; border-top: 1px solid #f3f4f6; font-size: 13px; }

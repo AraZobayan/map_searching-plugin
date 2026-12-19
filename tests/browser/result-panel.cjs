@@ -1,8 +1,8 @@
-// 安装 Playwright 后运行 node tests/browser/result-panel.cjs。使用本地样例，不请求高德。
+// 运行 node tests/browser/result-panel.cjs，安装 WebKit 后可加 --webkit 检查 Safari 图例布局。
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { chromium } = require('playwright');
+const { chromium, webkit } = require('playwright');
 
 async function check(browser, width, height, mobile) {
   const page = await browser.newPage({ viewport: { width, height }, hasTouch: true, isMobile: mobile });
@@ -66,7 +66,30 @@ async function check(browser, width, height, mobile) {
   await el('#result-toggle').tap();
   const legend = el('#route-legend');
   assert.ok(await legend.isVisible());
-  if (mobile) assert.ok((await legend.boundingBox()).height <= 48);
+  if (mobile) {
+    assert.ok((await legend.boundingBox()).height <= 48);
+    const checkLegend = async () => {
+      const overflow = await legend.evaluate(row => {
+        const issues = [];
+        for (const button of row.querySelectorAll('button[data-leg]')) {
+          const box = button.getBoundingClientRect();
+          const text = document.createRange();
+          text.selectNodeContents(button.querySelector('span') || button);
+          const label = text.getBoundingClientRect();
+          const sample = button.querySelector('i')?.getBoundingClientRect();
+          if (label.right > box.right - 7 || label.left < box.left + 7 ||
+              (sample && (sample.left < box.left + 7 || sample.right > label.left - 5))) {
+            issues.push(button.textContent);
+          }
+        }
+        return issues;
+      });
+      assert.deepEqual(overflow, [], '线路色条和文字须完整留在按钮内，且彼此留有间距');
+    };
+    await checkLegend();
+    await legend.evaluate(row => { row.scrollLeft = row.scrollWidth; });
+    await checkLegend();
+  }
   await el('[data-leg="4"]').tap();
   assert.equal(await el('[data-leg="4"]').getAttribute('aria-pressed'), 'true');
   await el('#fit-btn').tap();
@@ -129,7 +152,9 @@ async function check(browser, width, height, mobile) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
+  const browser = process.argv.includes('--webkit')
+    ? await webkit.launch()
+    : await chromium.launch({ executablePath: process.env.CHROME_BIN });
   try {
     for (const viewport of [[393, 695, true], [320, 568, true], [844, 390, true], [1080, 760, false]]) {
       await check(browser, ...viewport);
