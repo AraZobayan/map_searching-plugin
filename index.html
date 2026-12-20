@@ -40,6 +40,11 @@
     </div>
     <button id="city-cancel" type="button" hidden>取消</button>
     <h1 id="city-title" tabindex="-1" autofocus>选择出行城市</h1>
+    <div id="app-notice" hidden>
+      <span id="app-message" role="status"></span>
+      <button type="button" id="update-later">稍后</button>
+      <button type="button" id="update-apply">更新</button>
+    </div>
     <label class="city-search">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
@@ -170,6 +175,7 @@
       <h2>地图加载失败</h2>
       <pre id="error-text"></pre>
       <p>检查 config.local.js 里的 key 与 securityJsCode；确认这个 key 的服务平台选的是「Web 端（JS API）」。</p>
+      <button type="button" id="reload-map">重新加载</button>
     </div>
   </div>
 
@@ -199,7 +205,7 @@
     </section>
   </div>
 
-  <script src="./config.local.js"></script>
+  <script src="./pwa.js"></script>
   <script src="./cities.js"></script>
   <script src="./city-picker.js"></script>
   <script src="./place-picker.js"></script>

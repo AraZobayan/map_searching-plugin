@@ -175,8 +175,12 @@
 
   function failMap(message) {
     setStatus('');
-    els.errorText.textContent = String(message);
+    els.errorText.textContent = offline() ? '网络已断开，请联网后重新加载。' : String(message);
     els.error.classList.add('show');
+  }
+
+  function offline() {
+    return window.navigator && window.navigator.onLine === false;
   }
 
   function formatDistance(meters) {
@@ -254,6 +258,7 @@
   }
 
   async function searchTips(keyword) {
+    if (offline()) throw userError('当前离线，请联网后重试。');
     var response = await requestWithTimeout('地址补全', function (done) {
       state.auto.search(keyword, done);
     });
@@ -507,7 +512,7 @@
 
   // 仅主查询传入步行段。加载单站和重试只处理传入的查询目标。
   async function runPoiQueryForStations(targets, walkLegs, focusTarget) {
-    if (state.poiLoading) return;
+    if (state.poiLoading || offline()) return;
     if (state.selectedPlanIndex < 0) return;
     var category = state.poiCategory;
     if (!targets.length && !(walkLegs && walkLegs.length)) {
@@ -731,7 +736,7 @@
   }
 
   function doSearch() {
-    if (state.busy || !endpointsReady()) return;
+    if (state.busy || offline() || !endpointsReady()) return;
     clearNotice();
     if (placePicker) placePicker.close();
     clearResult(); // 每次新查询先清掉上一次的路线和 marker
@@ -780,6 +785,8 @@
   }
 
   function bindEvents() {
+    var reloadMap = $('reload-map');
+    if (reloadMap) reloadMap.addEventListener('click', function () { window.location.reload(); });
     renderer.bindEvents();
     resultPanel.bindEvents();
     shopCard.bindEvents();
@@ -890,6 +897,17 @@
   function loadMap() {
     els.cityChange.disabled = true;
     els.originInput.disabled = els.destInput.disabled = els.searchBtn.disabled = true;
+    setStatus('正在加载地图…');
+    // 离线启动时不请求配置。联网选城后再读取，避免把配置打包进应用缓存。
+    if (window.MAP_CONFIG) return loadMapSdk();
+    var config = document.createElement('script');
+    config.src = './config.local.js';
+    config.onload = loadMapSdk;
+    config.onerror = function () { failMap('地图配置加载失败，请检查网络和 config.local.js。'); };
+    document.head.appendChild(config);
+  }
+
+  function loadMapSdk() {
     // 顺序要紧：安全密钥必须在 AMapLoader.load 之前设置
     window._AMapSecurityConfig = {
       securityJsCode: (window.MAP_CONFIG && window.MAP_CONFIG.securityJsCode) || '',
@@ -899,7 +917,6 @@
       failMap('config.local.js 没加载到，或者里面没有 key。\n把 config.example.js 复制成 config.local.js 并填入真实值。');
       return;
     }
-    setStatus('正在加载地图…');
     var script = document.createElement('script');
     script.src = 'https://webapi.amap.com/loader.js';
     script.onerror = function () { failMap('地图加载器下载失败，请检查网络后刷新重试。'); };

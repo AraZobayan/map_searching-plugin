@@ -41,6 +41,32 @@ body {
 .city-art { position: absolute; top: 0; right: 0; width: 45%; pointer-events: none; }
 .city-brand { display: flex; align-items: center; gap: 7px; color: #1d57cc; font-weight: 600; }
 .city-brand img { border-radius: 6px; }
+#city-options[inert] { opacity: .55; }
+#app-notice:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 2px 4px 2px 12px;
+  background: #eff6ff;
+  color: #1e40af;
+  border-radius: 10px;
+  font-size: 13px;
+}
+#city-picker #app-notice { margin-bottom: 12px; }
+#app-notice.offline { background: #fff7e6; color: #92400e; padding-block: 8px; }
+#app-message { flex: 1; }
+#app-notice button, #reload-map {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: #1d4ed8;
+  font: inherit;
+  cursor: pointer;
+}
+#update-apply, #reload-map { font-weight: 600; }
+#reload-map { margin-top: 12px; border-radius: 10px; background: #eff6ff; }
 #city-picker h1 { position: relative; margin: 24px 0 18px; font-size: 26px; outline: 0; }
 #city-cancel {
   position: absolute;
