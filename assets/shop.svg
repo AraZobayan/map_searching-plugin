@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>沿线找店</title>
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#3189ff"/>
+      <stop offset="1" stop-color="#1647d9"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#blue)" d="M0 0h512v512H0z"/>
+  <g stroke="#fff" fill="none">
+    <path stroke-width="24" d="M0 402h23q23 0 40-17l118-118m150 26 118-118q17-17 40-17h23"/>
+    <g stroke-width="17" fill="#2465ed">
+      <circle cx="109" cy="339" r="26"/>
+      <circle cx="414" cy="210" r="26"/>
+    </g>
+  </g>
+  <path fill="white" fill-rule="evenodd" d="M163 252q14 2 27-6 22 14 44 0 22 14 44 0 22 14 44 0 13 8 27 6v90q0 22-22 22h-5v-89q0-8-8-8h-35q-8 0-8 8v89h-86q-22 0-22-22z
+    M190 274q0-7 7-7h45q7 0 7 7v36q0 7-7 7h-45q-7 0-7-7z"/>
+  <path fill="white" d="M146 205l21-47q6-13 22-13h134q16 0 22 13l21 47v7a22 22 0 0 1-44 0 22 22 0 0 1-44 0 22 22 0 0 1-44 0 22 22 0 0 1-44 0 22 22 0 0 1-44 0z"/>
+  <path fill="#85e6ff" d="M190 205l15-60h34l-5 60v7a22 22 0 0 1-44 0zM278 205l-5-60h34l15 60v7a22 22 0 0 1-44 0z"/>
+</svg>

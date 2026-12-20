@@ -3,8 +3,23 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="theme-color" content="#111827" />
+<meta name="theme-color" content="#2563eb" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="沿线找店" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <title>沿线找店</title>
+<script>
+  // 双击打开时，WebKit 会拦截 file:// 下的清单请求。
+  if (location.protocol === 'https:' || location.protocol === 'http:') {
+    const manifest = document.createElement('link');
+    manifest.rel = 'manifest';
+    manifest.href = './manifest.webmanifest';
+    document.head.appendChild(manifest);
+  }
+</script>
+<link rel="icon" type="image/svg+xml" href="./assets/shop.svg" />
+<link rel="apple-touch-icon" sizes="180x180" href="./assets/shop-180.png" />
 <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -20,9 +35,7 @@
       </g>
     </svg>
     <div class="city-brand">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        <path d="M5 17v-5h14V7"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="5" r="3"/>
-      </svg>
+      <img src="./assets/shop.svg" alt="" width="24" height="24" />
       沿线找店
     </div>
     <button id="city-cancel" type="button" hidden>取消</button>

@@ -40,6 +40,7 @@ body {
 }
 .city-art { position: absolute; top: 0; right: 0; width: 45%; pointer-events: none; }
 .city-brand { display: flex; align-items: center; gap: 7px; color: #1d57cc; font-weight: 600; }
+.city-brand img { border-radius: 6px; }
 #city-picker h1 { position: relative; margin: 24px 0 18px; font-size: 26px; outline: 0; }
 #city-cancel {
   position: absolute;

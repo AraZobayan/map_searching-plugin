@@ -1,0 +1,16 @@
+{
+  "name": "沿线找店",
+  "short_name": "沿线找店",
+  "description": "沿地铁、公交和步行路线，查找顺路的餐馆、住宿和其他店铺。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#2563eb",
+  "background_color": "#edf5ff",
+  "icons": [
+    { "src": "./assets/shop-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "./assets/shop-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "./assets/shop.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
