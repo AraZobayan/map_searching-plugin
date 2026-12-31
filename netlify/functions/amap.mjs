@@ -21,8 +21,22 @@ function serviceURL(pathname) {
   const path = pathname.slice('/_AMapService'.length);
   // JS API 2.0 的样式和 Web 服务使用不同的上游。仅支持本项目使用的接口。
   if (path === '/v4/map/styles') return new URL(path, 'https://webapi.amap.com');
-  if (/^\/v[345]\/(?:assistant|place|bus|direction|geocode|config)\/[\w/-]+$/.test(path)) {
+  if (path === '/v3/log/init' || /^\/v[345]\/(?:assistant|place|bus|direction|geocode|config)\/[\w/-]+$/.test(path)) {
     return new URL(path, 'https://restapi.amap.com');
+  }
+}
+
+// 高德有时把 JSONP 标为 application/json，Netlify 的 nosniff 会阻止 SDK 执行回调。
+// 仅在函数名匹配且参数是单个合法 JSON 值时才改为脚本类型。
+function responseType(type, callback, data) {
+  if (!callback || !/^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*$/.test(callback)) return type;
+  const script = data.toString('utf8').trim().replace(/;$/, '');
+  if (!script.startsWith(callback + '(') || !script.endsWith(')')) return type;
+  try {
+    JSON.parse(script.slice(callback.length + 1, -1));
+    return 'application/javascript; charset=utf-8';
+  } catch {
+    return type;
   }
 }
 
@@ -78,7 +92,8 @@ export default async function amap(request) {
     if (!upstream.ok) return respond('高德服务请求失败', upstream.status === 429 ? 429 : 502);
     const data = Buffer.from(await upstream.arrayBuffer());
     if (data.includes(secret)) return respond('高德服务响应异常', 502);
-    return respond(data, 200, upstream.headers.get('content-type') || 'application/octet-stream');
+    const type = upstream.headers.get('content-type') || 'application/octet-stream';
+    return respond(data, 200, responseType(type, url.searchParams.get('callback'), data));
   } catch {
     // fetch 异常可能包含带安全密钥的完整 URL。
     return respond('高德服务暂时不可用', 502);

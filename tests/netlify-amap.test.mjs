@@ -49,6 +49,43 @@ test('代理保留查询串和 JSONP，向固定上游添加安全密钥，不�
   assert.equal(await res.text(), 'cb({})');
 });
 
+test('输入提示的 JSONP 即使上游标为 JSON，也能在严格 MIME 检查下执行', async () => {
+  const path = proxy + '/v3/assistant/inputtips?key=mock-web&key=mock-web&callback=cb_1';
+  const script = 'cb_1({"status":"1","tips":[{"name":"杭州东站"}]})';
+  fetch.mock.mockImplementation(() => new Response(script, {
+    headers: { 'content-type': 'application/json;charset=UTF-8' },
+  }));
+  const res = await call(path);
+  assert.match(res.headers.get('content-type'), /^application\/javascript/);
+  let first;
+  vm.runInNewContext(await res.text(), { cb_1(data) { first = data.tips[0].name; } });
+  assert.equal(first, '杭州东站');
+});
+
+test('普通 JSON、回调不匹配和附带其他脚本的响应都不会被改成 JavaScript', async () => {
+  for (const data of ['{"status":"1"}', 'other({})', 'cb({});other({})']) {
+    fetch.mock.mockImplementation(() => new Response(data, {
+      headers: { 'content-type': 'application/json' },
+    }));
+    const res = await call(search + '&callback=cb');
+    assert.equal(res.headers.get('content-type'), 'application/json');
+    assert.equal(await res.text(), data);
+  }
+});
+
+test('只开放高德 SDK 初始化使用的日志路径', async () => {
+  fetch.mock.mockImplementation(() => new Response('cb({"status":"1"});', {
+    headers: { 'content-type': 'application/json' },
+  }));
+  const res = await call(proxy + '/v3/log/init?key=mock-web&callback=cb');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^application\/javascript/);
+  const [target] = fetch.mock.calls[0].arguments;
+  assert.equal(target.origin + target.pathname, 'https://restapi.amap.com/v3/log/init');
+  assert.equal((await call(proxy + '/v3/log/other?key=mock-web')).status, 404);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test('公交表单与地图样式请求分别路由', async () => {
   fetch.mock.mockImplementation(() => Response.json({ status: '1' }));
   const body = new URLSearchParams({ key: 'mock-web', city: '杭州' });
