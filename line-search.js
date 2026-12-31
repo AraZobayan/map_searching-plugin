@@ -109,11 +109,11 @@ window.createMetroLineSearch = function (options) {
     if (!result || typeof result !== 'object') return [];
     if (source === 'LineSearch') {
       var stations = [];
-      toArrayLike(result.lineInfo).forEach(function (line) {
+      toArrayLike(result.lineInfo).forEach(function (line, index) {
         toArrayLike(line && line.stations).forEach(function (stop) {
           if (!stop || typeof stop !== 'object') return;
           // 带上线路名，防止关键词「1号线」模糊命中「11号线」
-          stations.push(Object.assign({}, stop, { __lineName: (line && line.name) || '' }));
+          stations.push(Object.assign({}, stop, { __lineName: line.name || '', __lineIndex: index }));
         });
       });
       return stations;
@@ -338,6 +338,9 @@ window.createMetroLineSearch = function (options) {
         if (isCurrent && !isCurrent()) {
           return Promise.resolve({ status: 'cancelled', stations: [], attempts: attempts });
         }
+        if (window.navigator && window.navigator.onLine === false) {
+          return Promise.resolve({ status: 'offline', stations: [], attempts: attempts });
+        }
         if (keywordIndex >= source.keywords.length) {
           sourceIndex += 1;
           return nextSource();
@@ -346,14 +349,22 @@ window.createMetroLineSearch = function (options) {
         keywordIndex += 1;
         return source.run(keyword).then(function (res) {
           var matched;
+          var directions = [];
           if (source.lineSpecific) {
-            matched = [];
+            var groups = new Map();
             res.items.forEach(function (item) {
               // LineSearch 返回的线路名要和目标线路一致，避免「1号线」命中「11号线」
               if (item.__lineName && lineNameKey(item.__lineName) !== lineNameKey(lineName)) return;
               var stop = routeParser.normalizeStop(item);
-              if (stop) matched.push(stop);
+              if (!stop) return;
+              if (!groups.has(item.__lineIndex)) {
+                groups.set(item.__lineIndex, { name: item.__lineName, stations: [] });
+              }
+              groups.get(item.__lineIndex).stations.push(stop);
             });
+            directions = Array.from(groups.values()).filter(function (group) { return group.stations.length >= 2; });
+            // stations 供诊断展示，行程匹配时按段从 directions 取站序。
+            matched = directions.length ? directions[0].stations : [];
           } else {
             matched = matchedStationsFromItems(res.items, lineName);
           }
@@ -372,11 +383,12 @@ window.createMetroLineSearch = function (options) {
             // LineSearch 返回的就是线路有序站序列，不能按路线投影重排；其他来源是无序 POI 才排序
             if (!source.lineSpecific) routeParser.sortStationsByRoute(matched, context && context.routePoints);
             if (!adopted) {
-              adopted = { source: source.name, keyword: keyword, stations: matched };
+              adopted = { source: source.name, keyword: keyword, stations: matched, directions: directions };
             }
             if (!runAll) {
               return {
                 stations: matched,
+                directions: directions,
                 attempts: attempts,
                 source: source.name,
                 keyword: keyword,

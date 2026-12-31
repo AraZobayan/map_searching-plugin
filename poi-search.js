@@ -10,9 +10,21 @@ window.createMetroPoiSearch = function (options) {
   var failures = new Map();
   var queried = {};
   var currentLegs = [];
+  var paused = null;
+  var interruptSearch = null;
+
+  function offline() {
+    return window.navigator && window.navigator.onLine === false;
+  }
+
+  window.addEventListener('offline', function () {
+    if (interruptSearch) interruptSearch();
+  });
 
   function reset() {
     queryToken += 1;
+    paused = null;
+    if (interruptSearch) interruptSearch();
     currentLegs = [];
     walkPoints.clear();
     failures.clear();
@@ -31,7 +43,7 @@ window.createMetroPoiSearch = function (options) {
   }
 
   function poiCacheKey(city, station, category, radius) {
-    return [city || '', poiStationKey(station), category, radius].join('|');
+    return [city || '', poiStationKey(station), station.lng.toFixed(6), station.lat.toFixed(6), category, radius].join('|');
   }
 
   function poiBizExt(poi) {
@@ -131,9 +143,12 @@ window.createMetroPoiSearch = function (options) {
         return;
       }
       var settled = false;
+      function interrupt() { finish({ status: 'offline', pois: [] }); }
+      interruptSearch = interrupt;
       function finish(value) {
         if (settled) return;
         settled = true;
+        if (interruptSearch === interrupt) interruptSearch = null;
         clearTimeout(timer);
         resolve(value);
       }
@@ -156,10 +171,18 @@ window.createMetroPoiSearch = function (options) {
             finish({ status: status, info: info, pois: [] });
             return;
           }
-          var pois = extractPois(result, station).filter(function (poi) {
-            return poi.category === category;
-          });
-          finish({ status: status, info: info, pois: pois });
+          if (!result || !result.poiList || !result.poiList.pois) {
+            finish({ status: 'error', info: '周边搜索未返回店铺列表', pois: [] });
+            return;
+          }
+          try {
+            var pois = extractPois(result, station).filter(function (poi) {
+              return poi.category === category;
+            });
+            finish({ status: status, info: info, pois: pois });
+          } catch (err) {
+            finish({ status: 'error', info: messageOf(err), pois: [] });
+          }
         });
       } catch (err) {
         finish({ status: 'error', info: messageOf(err), pois: [] });
@@ -175,7 +198,7 @@ window.createMetroPoiSearch = function (options) {
       getDebug().poiCacheHits = (getDebug().poiCacheHits || 0) + 1;
     } else {
       result = await searchPoisNearStation(target, category, radius, city);
-      if (token !== queryToken) return result;
+      if (token !== queryToken || result.status === 'offline') return result;
       if (result.status !== 'complete' && result.status !== 'no_data') {
         getDebug().poiErrors.push(target.name + '：' + (result.info || result.status));
         return result;
@@ -196,22 +219,15 @@ window.createMetroPoiSearch = function (options) {
   }
 
   // 关键站：B 站 + B 前 5 站 + 上下车站/换乘站，去重后最多 8 个（D10 配额控制）
-  function selectKeyStations(stations, dest) {
-    var route = stations.slice();
-    if (!route.length) return [];
-    var bIndex = route.length - 1;
-    if (dest) {
-      var best = -1;
-      var bestDistance = Infinity;
-      route.forEach(function (station, index) {
-        var distance = travelTime.distanceMeters([station.lng, station.lat], [dest.lng, dest.lat]);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = index;
-        }
+  function selectKeyStations(stations) {
+    // 同一站可多次经过，按访问顺序倒推，不能用离目的地最近的站代替下车站。
+    var route = [];
+    stations.forEach(function (station) {
+      (station.visits || []).forEach(function (visit) {
+        if (Number.isInteger(visit.order)) route[visit.order] = station;
       });
-      if (best >= 0) bIndex = best;
-    }
+    });
+    if (!route.length) route = stations;
     var keys = [];
     var seen = {};
     function add(station) {
@@ -221,10 +237,7 @@ window.createMetroPoiSearch = function (options) {
       seen[key] = true;
       keys.push(station);
     }
-    add(route[bIndex]);
-    for (var i = 1; i <= 5; i += 1) {
-      if (bIndex - i >= 0) add(route[bIndex - i]);
-    }
+    for (var i = route.length - 1; i >= 0 && keys.length < 6; i--) add(route[i]);
     // 角色优先级：上车站、下车站优先于换乘站，避免 8 个名额被换乘站占满
     route.forEach(function (station) { if (station.board) add(station); });
     route.forEach(function (station) { if (station.alight) add(station); });
@@ -235,6 +248,7 @@ window.createMetroPoiSearch = function (options) {
   }
 
   function begin(walkLegs) {
+    paused = null;
     if (walkLegs) {
       currentLegs = walkLegs;
       // 车站重查成功后，之前失败的补查点可能已经不需要了。
@@ -246,25 +260,31 @@ window.createMetroPoiSearch = function (options) {
   }
 
   async function query({ token, targets, walkLegs, stations, category, radius, city, onWalking }) {
-    async function queryTargets(list) {
-      for (var target of list) {
+    async function queryTargets(list, remainingWalks) {
+      for (var i = 0; i < list.length; i++) {
         if (token !== queryToken) return;
+        var target = list[i];
         var result;
         try {
-          result = await ensurePoiForTarget(target, category, target.walkRadius || radius, city);
+          result = offline() ? { status: 'offline' } :
+            await ensurePoiForTarget(target, category, target.walkRadius || radius, city);
         } catch (err) {
           result = { status: 'error', info: messageOf(err) };
         }
         if (token !== queryToken) return;
+        if (result.status === 'offline' || (offline() && !['complete', 'no_data'].includes(result.status))) {
+          paused = { targets: list.slice(i), walkLegs: remainingWalks };
+          return;
+        }
         var key = poiStationKey(target);
         if (result.status === 'complete' || result.status === 'no_data') failures.delete(key);
         else failures.set(key, { target: target, reason: result.info || result.status });
       }
     }
 
-    await queryTargets(targets);
+    await queryTargets(targets, walkLegs);
     if (token !== queryToken) return;
-    if (walkLegs && walkLegs.length) {
+    if (!paused && walkLegs && walkLegs.length) {
       var covered = stations.filter(function (station) {
         return queried[poiStationKey(station)];
       });
@@ -288,6 +308,7 @@ window.createMetroPoiSearch = function (options) {
     begin, query, reset, selectKeyStations, failedTargets,
     ensurePoiForTarget, searchPoisNearStation, extractPois, poiCacheKey,
     get walkLegs() { return currentLegs; },
+    get paused() { return paused; },
     get walkPointCount() { return walkPoints.size; },
     get token() { return queryToken; },
     get queried() { return queried; },

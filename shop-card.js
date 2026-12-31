@@ -5,6 +5,7 @@ window.createMetroShopCard = function (options) {
   var { els, getAMap, travelTime, formatDistance, destinationName, journeySummary,
     walkMatchText, getDestination, findStation, getCity, getShop, onDetails } = options;
   var currentShop = null;
+  var returnFocus = null;
 
   function formatPoiCost(value) {
     var text = String(value || '').trim();
@@ -120,6 +121,7 @@ window.createMetroShopCard = function (options) {
     var key = [from.lng, from.lat, to.lng, to.lat].join(',');
     var cached = walkingRoutes.get(key);
     if (cached) return Promise.resolve(cached);
+    if (window.navigator && window.navigator.onLine === false) return Promise.resolve(null);
     if (pendingWalks.has(key)) return pendingWalks.get(key);
     var request = new Promise(function (resolve) {
       var timer = setTimeout(function () { resolve(null); }, 10000);
@@ -184,13 +186,12 @@ window.createMetroShopCard = function (options) {
     }, true);
   }
 
-  function openShopCard(shop) {
+  function openShopCard(shop, trigger) {
     if (!shop || !els.shopCard) return;
     pressedShopPanel = null;
     // 列表已算好估时和候选站，详情只核对当前店铺的步行路线。
+    if (!currentShop) returnFocus = trigger || document.activeElement;
     currentShop = shop;
-    els.shopCard.hidden = false;
-    if (els.shopCardSheet) els.shopCardSheet.scrollTop = 0;
     if (els.shopCardName) els.shopCardName.textContent = shop.name || '';
     if (els.shopCardSub) {
       var parts = [shop.category];
@@ -199,6 +200,12 @@ window.createMetroShopCard = function (options) {
     }
     renderShopPhotos(shop);
     renderShopRows(shop);
+    updateShopCardActions(shop);
+    els.shopCard.hidden = false;
+    if (!els.shopCard.open && els.shopCard.showModal) els.shopCard.showModal();
+    if (els.shopCardContent) els.shopCardContent.scrollTop = 0;
+    if (els.shopCardPhotos) els.shopCardPhotos.scrollLeft = 0;
+    if (els.shopCardClose) els.shopCardClose.focus({ preventScroll: true });
     var dest = getDestination();
     var station = findStation(shop.commuteStationKey);
     Promise.all([checkWalkingRoute(shop, dest), checkWalkingRoute(shop, station)]).then(function (routes) {
@@ -206,7 +213,6 @@ window.createMetroShopCard = function (options) {
         renderShopRows(shop, { direct: routes[0], station: routes[1] });
       }
     });
-    updateShopCardActions(shop);
     onDetails({
       photos: (shop.photos || []).length,
       tel: !!shop.tel,
@@ -221,8 +227,13 @@ window.createMetroShopCard = function (options) {
   function closeShopCard() {
     shopCopyToken += 1;
     if (els.shopPicker && els.shopPicker.open) els.shopPicker.close();
-    if (els.shopCard) els.shopCard.hidden = true;
+    if (els.shopCard) {
+      if (els.shopCard.open) els.shopCard.close();
+      els.shopCard.hidden = true;
+    }
     currentShop = null;
+    if (returnFocus && returnFocus.isConnected && returnFocus.focus) returnFocus.focus({ preventScroll: true });
+    returnFocus = null;
   }
 
   function copyWithSelection(text) {
@@ -231,14 +242,14 @@ window.createMetroShopCard = function (options) {
     area.setAttribute('readonly', '');
     area.style.position = 'fixed';
     area.style.opacity = '0';
-    document.body.appendChild(area);
+    els.shopCard.appendChild(area);
     try {
       area.select();
       return document.execCommand('copy');
     } catch (err) {
       return false;
     } finally {
-      document.body.removeChild(area);
+      area.remove();
     }
   }
 
@@ -305,8 +316,9 @@ window.createMetroShopCard = function (options) {
     }
     if (els.shopCardCopy) els.shopCardCopy.addEventListener('click', copyShopField);
     if (els.shopCardCopyAddress) els.shopCardCopyAddress.addEventListener('click', copyShopField);
-    document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') closeShopCard();
+    if (els.shopCard) els.shopCard.addEventListener('cancel', function (event) {
+      event.preventDefault();
+      closeShopCard();
     });
   }
 

@@ -156,6 +156,7 @@ window.createMetroPlacePicker = function (options) {
   menu.addEventListener('mousedown', function (event) { event.preventDefault(); });
   retry.addEventListener('click', function () { if (active) suggest(active); });
   (window.visualViewport || window).addEventListener('resize', fitMenu);
+  if (window.visualViewport) window.visualViewport.addEventListener('scroll', fitMenu);
 
   function reset(savedTips) {
     close();

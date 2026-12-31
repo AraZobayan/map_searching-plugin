@@ -38,6 +38,28 @@ window.MetroCityPicker = (function (cities) {
     var list = dialog.querySelector('#city-options');
     var current = null;
 
+    // 软键盘只缩小可见区域时，固定对话框仍按布局视口计算高度。
+    function fitPicker() {
+      var viewport = window.visualViewport;
+      // 点选城市时 blur 先于 click，等键盘收起后再恢复布局，防止按钮在手指下移位。
+      if (!viewport || !dialog.open || (document.activeElement !== input && !dialog.hasAttribute('data-keyboard'))) {
+        dialog.removeAttribute('data-keyboard');
+        dialog.style.removeProperty('--city-top');
+        dialog.style.removeProperty('--city-height');
+        return;
+      }
+      dialog.toggleAttribute('data-keyboard', viewport.height < window.innerHeight - 80);
+      dialog.style.setProperty('--city-top', viewport.offsetTop + 'px');
+      dialog.style.setProperty('--city-height', viewport.height + 'px');
+    }
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', fitPicker);
+      window.visualViewport.addEventListener('scroll', fitPicker);
+      input.addEventListener('focus', fitPicker);
+      input.addEventListener('blur', fitPicker);
+      dialog.addEventListener('close', fitPicker);
+    }
+
     function render() {
       var query = input.value.trim();
       var matches = search(query);

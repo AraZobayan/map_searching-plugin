@@ -30,7 +30,7 @@ function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
   };
   app.state.debug.poiErrors = [];
   return { app, requests, travelTime: context.window.MetroTravelTime, createCache: context.window.createMetroCache,
-    cities: context.window.MetroCities, picker: context.window.MetroCityPicker };
+    cities: context.window.MetroCities, picker: context.window.MetroCityPicker, window: context.window };
 }
 
 test('缓存更新和读取都提升优先级，整线、周边和步行的容量独立', async () => {
@@ -126,7 +126,7 @@ function walkingQuery(segments, respond) {
       setAttribute(key, value) { this[key] = value; } };
   }
   els['poi-walking'].checked = true;
-  const { app, travelTime } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
+  const { app, travelTime, window } = loadApp({ readyState: 'complete', addEventListener() {}, getElementById: id => els[id] });
   const s = app.state;
   s.plans = [{ segments }];
   s.selectedPlanIndex = 0;
@@ -145,8 +145,161 @@ function walkingQuery(segments, respond) {
       else callback('no_data', {});
     }
   };
-  return { app, s, els, calls, travelTime };
+  return { app, s, els, calls, travelTime, window };
 }
+
+test('同名公交保留方向，去程排除回程专有站和折回的段外站，反向复用原始站表', async () => {
+  const mid = stop('去程中间站', 120.01);
+  const reverse = stop('仅回程', 120.015, 30.0008);
+  const extra = stop('段外站', 120.007, 30.001);
+  const { app, s } = walkingQuery([]);
+  let requests = 0;
+  s.AMap.LineSearch = class {
+    search(keyword, done) {
+      requests++;
+      done('complete', { lineInfo: [
+        { name: '18路(B--A)', stations: [b, reverse, a] },
+        { name: '18路(A--终点)', stations: [a, mid, b, extra] },
+      ] });
+    }
+  };
+  for (const [from, to, via] of [[a, b, mid], [b, a, reverse]]) {
+    const seg = { ...ride(from, to, 600), transit_mode: 'BUS', instruction: '乘坐18路' };
+    s.plans = [{ segments: [seg] }];
+    s.lineStations = await app.loadAllLineStations('本市', '本市', ['18路'], app.buildRouteContext(s.plans));
+    s.stations = app.buildStations(s.plans, s.lineStations);
+    assert.deepEqual(Array.from(s.stations, item => item.id), [from.id, via.id, to.id]);
+    assert.deepEqual(Array.from(app.selectKeyStations(), item => item.id), [to.id, via.id, from.id]);
+    const all = app.buildPoiStationUniverse();
+    if (from === a) {
+      const outside = all.find(item => item.id === extra.id);
+      assert.equal(app.stationKind(outside), 'outside');
+      assert.equal(outside.planIndexes.length, 0);
+      assert.equal(all.some(item => item.id === reverse.id), false);
+      let popup;
+      s.AMap.Pixel = class {};
+      s.AMap.InfoWindow = class { setContent(text) { popup = text; } open() {} };
+      app.openStationInfo(outside);
+      assert.match(popup, /段外站.*不经过本站/);
+    }
+  }
+  assert.equal(requests, 1);
+});
+
+test('折返并再次到达同站，关键站按末次下车倒推五站', () => {
+  const middle = Array.from({ length: 5 }, (_, i) => stop('第' + i + '站', 120 + 0.003 * (i + 1)));
+  const { app, s } = walkingQuery([ride(a, b, 600), ride(b, a, 600)]);
+  s.dest = b;
+  s.stations = app.buildStations(s.plans, { '1号线': { stations: [a, ...middle, b] } });
+  assert.deepEqual(Array.from(app.selectKeyStations(), st => st.id), [a, ...middle, b].map(st => st.id));
+});
+
+test('同编号站点搜索中心移动后，不重放旧圆内的店铺和距离', async () => {
+  const { app, s, calls } = walkingQuery([ride(a, b, 600)], (pt, r, done) => {
+    if (pt.lng === a.lng) done('complete', { poiList: { pois: [{ name: '测试酒店', location: [119.9963, 30] }] } });
+    else done('no_data', {});
+  });
+  await app.runPoiQueryForStations([a]);
+  assert.equal(Object.keys(s.poiShops).length, 1);
+  app.resetPoiResults();
+  await app.runPoiQueryForStations([{ ...a, lng: a.lng + 0.0015 }]);
+  assert.equal(calls.length, 2);
+  assert.equal(Object.keys(s.poiShops).length, 0);
+});
+
+test('周边查询中断网暂停，继续时只查剩余目标，保留已有店铺', async () => {
+  const { app, s, els, calls, window } = walkingQuery([ride(a, b, 600)], (pt, r, done) => {
+    if (pt.lng === a.lng) {
+      window.navigator.onLine = false;
+      done('complete', { poiList: { pois: [{ name: '沿途酒店', location: pt }] } });
+    } else done('no_data', {});
+  });
+  window.navigator = { onLine: true };
+  await app.runPoiQueryForStations([a, b]);
+  assert.equal(calls.length, 1);
+  assert.equal(els['poi-retry'].textContent, '继续查询');
+  assert.equal(els['poi-retry'].disabled, true);
+  assert.equal(s.poiFailures.size, 0);
+  window.navigator.onLine = true;
+  await els['poi-retry'].click();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].center.lng, b.lng);
+  assert.equal(els['poi-notice'].hidden, true);
+  assert.match(els['poi-list'].innerHTML, /沿途酒店/);
+});
+
+test('缺少店铺列表的异常响应不能缓存成空结果', async () => {
+  const { app, s } = walkingQuery([ride(a, b, 600)], (pt, radius, done) => done('complete', {}));
+  await app.runPoiQueryForStations([a]);
+  assert.equal(s.poiCache.size, 0);
+  assert.equal(s.poiFailures.size, 1);
+});
+
+test('步行补查断网后从中断点继续，换筛选会清空暂停记录', async () => {
+  let interrupted;
+  const { app, calls, els, window } = walkingQuery(
+    [ride(a, b, 600), walk([b.lng, b.lat], [120.065, 30])],
+    (pt, radius, done) => {
+      if (calls.length === 4 || calls.length === 6) {
+        window.navigator.onLine = false;
+        interrupted = pt;
+        done('error', '网络异常');
+      } else done('no_data', {});
+    });
+  window.navigator = { onLine: true };
+  await app.runPoiForKeys();
+  assert.equal(calls.length, 4);
+  assert.equal(els['poi-retry'].textContent, '继续查询');
+  window.navigator.onLine = true;
+  const resumeAt = interrupted;
+  await els['poi-retry'].click();
+  assert.deepEqual(calls[4].center, resumeAt);
+  assert.equal(calls.length, 6);
+  assert.equal(els['poi-retry'].textContent, '继续查询');
+  app.resetPoiResults();
+  window.navigator.onLine = true;
+  await els['poi-retry'].click();
+  assert.equal(calls.length, 6);
+  assert.equal(els['poi-notice'].hidden, true);
+});
+
+test('地图启动各阶段共用 15 秒截止时间，迟到的 SDK 不会创建地图', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let init, choose, finish, created = 0;
+  const scripts = [];
+  const els = {};
+  for (const id of ['origin-input', 'dest-input', 'search-btn', 'result-toggle', 'city-change',
+    'error', 'error-text', 'status']) {
+    els[id] = { addEventListener() {}, classList: { add(name) { els[id].status = name; } } };
+  }
+  const { window } = loadApp({
+    readyState: 'loading',
+    addEventListener(name, fn) { if (name === 'DOMContentLoaded') init = fn; },
+    getElementById: id => els[id], createElement: () => ({}),
+    head: { appendChild(node) { scripts.push(node); } },
+  });
+  window.MetroCityPicker.bind = (picker, trigger, handler) => { choose = handler; };
+  els['place-menu'] = {};
+  window.createMetroPlacePicker = () => ({ reset() {} });
+  init();
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  window.AMapLoader = { load: () => new Promise(resolve => { finish = resolve; }) };
+  choose({ name: '上海', center: [121, 31] });
+  t.mock.timers.tick(2000);
+  window.MAP_CONFIG = { key: 'test' };
+  scripts[0].onload();
+  await flush();
+  t.mock.timers.tick(3000);
+  scripts[1].onload();
+  await flush();
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(els.error.status, 'show');
+  assert.match(els['error-text'].textContent, /超时/);
+  finish({ Map: class { constructor() { created++; } } });
+  await flush();
+  assert.equal(created, 0);
+});
 
 test('查询完成才折叠筛选，查看条件不重查，改条件和切换方案都回到表单', async () => {
   const { app, els, calls } = walkingQuery([ride(a, b, 600)]);

@@ -98,10 +98,10 @@
 
   <section id="result" hidden>
     <div class="result-head">
-      <div class="result-heading">
+      <button class="result-heading" id="result-size" type="button" aria-controls="result-body" disabled>
         <strong id="result-title"></strong>
         <span id="result-meta"></span>
-      </div>
+      </button>
       <button id="poi-open-btn" type="button" aria-controls="poi-panel" aria-expanded="false" hidden>查周边</button>
       <button id="fit-btn" type="button">回到路线</button>
       <button id="result-toggle" type="button" aria-controls="result-body" aria-expanded="true">收起</button>
@@ -147,6 +147,7 @@
           <span class="lg-transfer"><i></i>换乘站</span>
           <span class="lg-stop"><i></i>上下车站</span>
           <span class="lg-via"><i></i>途经站</span>
+          <span class="lg-outside" id="legend-outside" hidden><i></i>段外站</span>
           <span class="lg-fallback" id="legend-fallback" hidden><i></i>非真实路线（解析失败）</span>
         </p>
         <div id="plan-list"></div>
@@ -174,7 +175,6 @@
     <div>
       <h2>地图加载失败</h2>
       <pre id="error-text"></pre>
-      <p>检查 config.local.js 里的 key 与 securityJsCode；确认这个 key 的服务平台选的是「Web 端（JS API）」。</p>
       <button type="button" id="reload-map">重新加载</button>
     </div>
   </div>
@@ -186,24 +186,26 @@
     </div>
     <div class="shop-picker-options"></div>
   </dialog>
-  <div id="shop-card" class="shop-card" hidden>
+  <dialog id="shop-card" class="shop-card" aria-labelledby="shop-card-name" hidden>
     <div class="shop-card-backdrop" id="shop-card-backdrop"></div>
-    <section class="shop-card-sheet" id="shop-card-sheet" role="dialog" aria-modal="true" aria-labelledby="shop-card-name">
+    <section class="shop-card-sheet" id="shop-card-sheet">
       <div class="shop-card-head">
         <div class="shop-card-titles">
           <h2 id="shop-card-name"></h2>
           <p id="shop-card-sub"></p>
         </div>
-        <button id="shop-card-close" type="button" aria-label="关闭详情">关闭</button>
+        <button id="shop-card-close" type="button" aria-label="关闭详情" autofocus>关闭</button>
       </div>
-      <div id="shop-card-photos" class="shop-photos" hidden></div>
-      <div id="shop-card-rows" class="shop-rows"></div>
+      <div class="shop-card-content" id="shop-card-content" tabindex="0" role="region" aria-label="店铺信息">
+        <div id="shop-card-photos" class="shop-photos" hidden></div>
+        <div id="shop-card-rows" class="shop-rows"></div>
+      </div>
       <div class="shop-card-actions">
         <button id="shop-card-copy" class="shop-card-copy" type="button" aria-live="polite">复制店名</button>
         <button id="shop-card-copy-address" class="shop-card-copy" type="button" aria-live="polite">复制地址</button>
       </div>
     </section>
-  </div>
+  </dialog>
 
   <script src="./pwa.js"></script>
   <script src="./cities.js"></script>

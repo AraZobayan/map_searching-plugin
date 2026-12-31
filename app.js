@@ -443,7 +443,7 @@
   }
 
   function selectKeyStations() {
-    return poiSearch.selectKeyStations(state.stations, state.dest);
+    return poiSearch.selectKeyStations(state.stations);
   }
 
   function ensurePoiStage() {
@@ -513,6 +513,11 @@
   // 仅主查询传入步行段。加载单站和重试只处理传入的查询目标。
   async function runPoiQueryForStations(targets, walkLegs, focusTarget) {
     if (state.poiLoading || offline()) return;
+    if (poiSearch.paused && poiSearch.paused.targets !== targets) {
+      setResultView('poi');
+      setPoiView('results');
+      return;
+    }
     if (state.selectedPlanIndex < 0) return;
     var category = state.poiCategory;
     if (!targets.length && !(walkLegs && walkLegs.length)) {
@@ -547,10 +552,14 @@
       if (els.poiResults) els.poiResults.scrollTop = 0;
       renderPoiPanel();
       renderStationList();
-      if (focusTarget) focusStation(focusTarget, false);
+      if (focusTarget && !poiSearch.paused) focusStation(focusTarget, false);
       else fitOverlays('poi-shops');
       var failures = Array.from(state.poiFailures.values());
-      if (failures.length) {
+      if (poiSearch.paused) {
+        poiSearch.paused.focusTarget = focusTarget;
+        showPoiNotice('查询已暂停，已保留 ' + state.debug.poiShopCount + ' 家店。联网后可继续。');
+        setStatus('');
+      } else if (failures.length) {
         var names = failures.map(function (failure) { return failure.target.name; });
         var hasWalkFailure = failures.some(function (failure) { return failure.target.walkRadius; });
         var reasons = new Set(failures.map(function (failure) { return failure.reason; }));
@@ -845,6 +854,8 @@
       stationLegend: $('station-legend'),
       routeLegend: $('route-legend'),
       resultBody: $('result-body'),
+      resultSize: $('result-size'),
+      outsideLegend: $('legend-outside'),
       resultToggle: $('result-toggle'),
       fitBtn: $('fit-btn'),
       fallbackLegend: $('legend-fallback'),
@@ -868,7 +879,7 @@
       poiList: $('poi-list'),
       shopCard: $('shop-card'),
       shopPicker: $('shop-picker'),
-      shopCardSheet: $('shop-card-sheet'),
+      shopCardContent: $('shop-card-content'),
       shopCardName: $('shop-card-name'),
       shopCardSub: $('shop-card-sub'),
       shopCardPhotos: $('shop-card-photos'),
@@ -894,72 +905,69 @@
     if (els.cityChange) window.MetroCityPicker.bind($('city-picker'), els.cityChange, selectCity);
   }
 
-  function loadMap() {
+  function loadScript(url, errorText) {
+    return new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      script.src = url;
+      script.onload = resolve;
+      script.onerror = function () { reject(userError(errorText)); };
+      document.head.appendChild(script);
+    });
+  }
+
+  async function loadMap() {
     els.cityChange.disabled = true;
     els.originInput.disabled = els.destInput.disabled = els.searchBtn.disabled = true;
     setStatus('正在加载地图…');
-    // 离线启动时不请求配置。联网选城后再读取，避免把配置打包进应用缓存。
-    if (window.MAP_CONFIG) return loadMapSdk();
-    var config = document.createElement('script');
-    config.src = './config.local.js';
-    config.onload = loadMapSdk;
-    config.onerror = function () { failMap('地图配置加载失败，请检查网络和 config.local.js。'); };
-    document.head.appendChild(config);
-  }
-
-  function loadMapSdk() {
-    // 顺序要紧：安全密钥必须在 AMapLoader.load 之前设置
-    window._AMapSecurityConfig = {
-      securityJsCode: (window.MAP_CONFIG && window.MAP_CONFIG.securityJsCode) || '',
-    };
-
-    if (!window.MAP_CONFIG || !window.MAP_CONFIG.key) {
-      failMap('config.local.js 没加载到，或者里面没有 key。\n把 config.example.js 复制成 config.local.js 并填入真实值。');
-      return;
-    }
-    var script = document.createElement('script');
-    script.src = 'https://webapi.amap.com/loader.js';
-    script.onerror = function () { failMap('地图加载器下载失败，请检查网络后刷新重试。'); };
-    script.onload = startMap;
-    document.head.appendChild(script);
-  }
-
-  function startMap() {
-    if (!window.AMapLoader) {
-      failMap('地图加载器不可用，请检查网络后刷新重试。');
-      return;
-    }
-    window.AMapLoader.load({
-      key: window.MAP_CONFIG.key,
-      version: '2.0',
-      plugins: [
-        'AMap.Transfer',
-        'AMap.Walking',
-        'AMap.AutoComplete',
-        'AMap.PlaceSearch',
-        'AMap.LineSearch',
-        'AMap.StationSearch',
-        'AMap.ToolBar',
-        'AMap.Scale',
-      ],
-    })
-      .then(function (AMap) {
-        state.AMap = AMap;
-        state.map = new AMap.Map('map', {
-          zoom: 11,
-          center: state.city.center,
-          viewMode: '2D',
-          resizeEnable: true,
-        });
-        window.__map = state.map;
-        setupMapControls(AMap);
-        setupAutoComplete();
-        els.cityChange.disabled = false;
-        setStatus('');
-      })
-      .catch(function (err) {
-        failMap((err && err.message) || err);
+    // 三步共享截止时间。在任一步超时后，迟到的事件都不能启动下一步。
+    var timer;
+    var timeout = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        reject(userError('地图加载超时，请检查网络后重新加载。'));
+      }, 15000);
+    });
+    try {
+      if (!window.MAP_CONFIG) {
+        await Promise.race([timeout, loadScript('./config.local.js', '地图配置加载失败，请检查网络和 config.local.js。')]);
+      }
+      var config = window.MAP_CONFIG;
+      if (!config || !config.key) throw userError('未找到地图配置，请检查 config.local.js。');
+      if (config.serviceHost) {
+        var proxy = new URL(config.serviceHost, location.href);
+        if (!['https:', 'http:'].includes(proxy.protocol) || proxy.origin !== location.origin) {
+          throw userError('地图代理需要使用当前网站下的地址。');
+        }
+        window._AMapSecurityConfig = { serviceHost: proxy.href };
+      } else {
+        window._AMapSecurityConfig = { securityJsCode: config.securityJsCode || '' };
+      }
+      await Promise.race([timeout, loadScript('https://webapi.amap.com/loader.js', '地图加载器下载失败，请检查网络后重试。')]);
+      if (!window.AMapLoader) throw userError('地图加载器不可用，请重新加载。');
+      var AMap = await Promise.race([timeout, window.AMapLoader.load({
+        key: config.key,
+        version: '2.0',
+        plugins: [
+          'AMap.Transfer', 'AMap.Walking', 'AMap.AutoComplete', 'AMap.PlaceSearch',
+          'AMap.LineSearch', 'AMap.StationSearch', 'AMap.ToolBar', 'AMap.Scale',
+        ],
+      })]);
+      state.AMap = AMap;
+      state.map = new AMap.Map('map', {
+        zoom: 11,
+        center: state.city.center,
+        viewMode: '2D',
+        resizeEnable: true,
       });
+      window.__map = state.map;
+      setupMapControls(AMap);
+      setupAutoComplete();
+      els.cityChange.disabled = false;
+      setStatus('');
+    } catch (err) {
+      failMap(messageOf(err));
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // 便于在浏览器控制台排查（也供离线单测解析/画线逻辑）

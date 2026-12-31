@@ -313,6 +313,32 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     return -1;
   }
 
+  // 缓存与方向无关。同一方案也可能在不同路段乘坐同名线路的不同方向。
+  function directionForSegment(segment, info) {
+    if (!info || !info.directions || !info.directions.length) return info;
+    var ends = segmentStations(segment);
+    var instruction = String(segment.instruction || '').replace(/（/g, '(').replace(/）/g, ')');
+    var candidates = [];
+    info.directions.forEach(function (group) {
+      var on = locateStationIndex(group.stations, ends.on);
+      var off = locateStationIndex(group.stations, ends.off);
+      var direction = group.name.match(/[（(]([^()（）]+)[）)]/);
+      var named = !!direction && instruction.includes('(' + direction[1] + ')');
+      if (on < 0 || off < 0) {
+        if (named || info.directions.length === 1) candidates.push({ group: group, score: named ? 2 : 0 });
+        return;
+      }
+      if (on === off || (on > off && (info.directions.length > 1 || segmentMode(segment) === 'BUS'))) return;
+      // 首尾齐全优先，再看明确方向，最后按编号或坐标精确命中的端点数区分。
+      var score = 4 + (named ? 3 : 0) + Number(sameStation(group.stations[on], ends.on)) +
+        Number(sameStation(group.stations[off], ends.off));
+      candidates.push({ group: group, score: score });
+    });
+    candidates.sort(function (a, b) { return b.score - a.score; });
+    if (!candidates.length || (candidates.length > 1 && candidates[0].score === candidates[1].score)) return null;
+    return candidates[0].group;
+  }
+
   // 截取一段 transit 在整条线站序列中的区间（含上下车站）
   function segmentSliceStations(segment, lineInfo) {
     var ends = segmentStations(segment);
@@ -350,6 +376,8 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
   // 投影会把段外相邻站压到端点。只按里程筛选严格位于两端之间的途经站。
   function segmentArcSliceStations(segment, lineInfo) {
     var ends = segmentStations(segment);
+    var directional = lineInfo && lineInfo.directions && lineInfo.directions.length;
+    lineInfo = directionForSegment(segment, lineInfo);
     var sequence = lineInfo && lineInfo.stations ? lineInfo.stations : [];
     var path = normalizePath(segmentTransit(segment).path);
     if (path.length < 2) {
@@ -379,6 +407,10 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
       });
     }
 
+    if (directional) {
+      var section = segmentSliceStations(segment, lineInfo);
+      if (!section.missing) sequence = section.stops;
+    }
     var cumulative = travelTime.pathCumulative(path);
     var onProjection = travelTime.projectPointOnPath([ends.on.lng, ends.on.lat], path, cumulative);
     var offProjection = travelTime.projectPointOnPath([ends.off.lng, ends.off.lat], path, cumulative);
@@ -481,11 +513,17 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
       station.alight = !!stop.alight;
       station.transfer = !!stop.transfer;
       station.via = !!stop.via;
+      station.planIndexes = stop.planIndexes ? stop.planIndexes.slice() : [0];
       (stop.lines || []).forEach(function (line) { addLine(station, line); });
       return station;
     });
-    planLineNames(plan).forEach(function (lineName) {
-      var info = lineStations[lineName];
+    var included = new Set();
+    planSegments(plan).forEach(function (segment) {
+      if (segmentMode(segment) === 'WALK') return;
+      var lineName = segmentLineName(segment);
+      var info = directionForSegment(segment, lineStations[lineName]);
+      if (!info || included.has(info)) return;
+      included.add(info);
       toArrayLike(info && info.stations).forEach(function (raw) {
         var stop = normalizeStop(raw);
         if (!stop) return;
@@ -494,15 +532,12 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
         });
         var station = index(stop, alias);
         addLine(station, lineName);
-        if (!station.board && !station.alight) station.via = true;
+        station.outside = !station.planIndexes.length;
         ordered.add(station);
       });
     });
     passed.forEach(function (station) { ordered.add(station); });
-    return Array.from(ordered, function (station) {
-      station.planIndexes = [0];
-      return station;
-    });
+    return Array.from(ordered);
   }
 
   // 合并方案中的地铁/公交站点，并标注每次乘车的角色。
@@ -514,12 +549,13 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     }
     var index = createStationIndex();
     var list = [];
+    var visitOrder = 0;
 
     function touch(stop, planIndex, segmentIndex, role) {
       if (!stop) return null;
       var station = index(stop);
       if (!station.planIndexes.length) list.push(station);
-      if (role) station.visits.push({ segmentIndex: segmentIndex, role: role });
+      if (role) station.visits.push({ segmentIndex: segmentIndex, role: role, order: visitOrder++ });
       if (station.planIndexes.indexOf(planIndex) < 0) station.planIndexes.push(planIndex);
       return station;
     }
@@ -617,6 +653,7 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
   }
 
   function stationKind(station) {
+    if (station.outside) return 'outside';
     if (station.transfer) return 'transfer';
     if (station.board || station.alight) return 'stop';
     return 'via';

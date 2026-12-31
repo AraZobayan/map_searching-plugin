@@ -7,8 +7,8 @@ window.createMetroMapRenderer = function (options) {
   // 按行程顺序配色，同一方案内的两段步行也要能区分。
   var ROUTE_COLORS = ['#2563eb', '#ea580c', '#059669', '#7c3aed', '#be185d', '#0891b2',
     '#a16207', '#4338ca', '#4d7c0f', '#b91c1c', '#0f766e', '#9333ea'];
-  // setFitView 的留白：上、右、下、左
-  var FIT_PADDING = [40, 60, 40, 40];
+  // 上、右、下、左。起终点上移 30px，还需留出圆点和手指点击空间。
+  var FIT_PADDING = [56, 60, 40, 40];
 
   // ------------------------------------------------------------ 地图绘制
 
@@ -197,13 +197,13 @@ window.createMetroMapRenderer = function (options) {
     if (station.transfer) roles.push('换乘站');
     if (station.board) roles.push('上车站');
     if (station.alight) roles.push('下车站');
-    if (!roles.length) roles.push('途经站');
+    if (!roles.length) roles.push(station.outside ? '段外站' : '途经站');
 
     openInfo(
       '<div class="iw"><strong>' + escapeHtml(station.name) + '</strong>' +
       '<p>' + roles.join(' · ') + '</p>' +
       (station.lines.length ? '<p>线路：' + escapeHtml(station.lines.join(' / ')) + '</p>' : '') +
-      '<p>出现在 ' + station.planIndexes.length + ' 个方案中</p></div>',
+      '<p>' + (station.outside ? '当前行程不经过本站' : '当前行程经过本站') + '</p></div>',
       [station.lng, station.lat]
     );
   }
@@ -647,10 +647,10 @@ window.createMetroMapRenderer = function (options) {
     }
   }
 
-  function focusShop(shop) {
+  function focusShop(shop, trigger) {
     fitRevision++;
     state.map.setZoomAndCenter(15, [shop.lng, shop.lat], true);
-    shopCard.openShopCard(shop);
+    shopCard.openShopCard(shop, trigger);
   }
 
   function bindEvents() {

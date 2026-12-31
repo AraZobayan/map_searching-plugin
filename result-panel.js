@@ -5,7 +5,10 @@ window.createMetroResultPanel = function (options) {
     destinationName, walkMatchText, shopTimeText, escapeHtml, formatDistance, updateDebug,
     focusStation, focusShop, selectPlan, loadPoiForStationByKey, resetPoiResults,
     runPoiForKeys, runPoiQueryForStations } = options;
-  var ROLE_LABEL = { transfer: '换乘站', stop: '上下车站', via: '途经站' };
+  var ROLE_LABEL = { transfer: '换乘站', stop: '上下车站', via: '途经站', outside: '段外站' };
+  var portrait = window.matchMedia && window.matchMedia('(max-width: 659px) and (orientation: portrait)');
+  var lastView = 'route';
+  var sheet = 'half';
 
   function renderPoiCategories() {
     if (!els.poiCategories) return;
@@ -57,6 +60,9 @@ window.createMetroResultPanel = function (options) {
 
   function renderStationList() {
     if (!els.stationList) return;
+    if (els.outsideLegend) {
+      els.outsideLegend.hidden = !state.poiActive || !state.poiStations.some(function (station) { return station.outside; });
+    }
     if (state.lineLoading) {
       els.stationList.innerHTML = '<li class="empty">正在加载途经站…</li>';
       return;
@@ -114,10 +120,24 @@ window.createMetroResultPanel = function (options) {
       }
     }
     els.resultSummary.textContent = summary.join(' ');
+    syncSheet();
   }
 
-  function setResultView(view) {
+  function syncSheet() {
+    if (!els.resultSize) return;
+    var enabled = !!(portrait && portrait.matches);
+    els.resultSize.disabled = !enabled;
+    els.result.dataset.sheet = sheet;
+    var label = sheet === 'full' ? '恢复半屏' : sheet === 'compact' ? '展开面板' : '放大面板';
+    els.resultSize.title = enabled ? label : '';
+    if (enabled) els.resultSize.setAttribute('aria-label', els.resultTitle.textContent + '，' + els.resultMeta.textContent + '，' + label);
+    else els.resultSize.removeAttribute('aria-label');
+  }
+
+  function setResultView(view, size) {
     var expanded = view !== 'compact';
+    lastView = expanded ? view : (state.poiDrawerOpen ? 'poi' : 'route');
+    sheet = expanded ? size || 'half' : 'compact';
     state.poiDrawerOpen = view === 'poi';
     if (!state.poiDrawerOpen && state.poiView === 'edit') setPoiView('results');
     if (els.resultBody) {
@@ -126,12 +146,88 @@ window.createMetroResultPanel = function (options) {
       els.resultToggle.setAttribute('aria-expanded', String(expanded));
     }
     renderPoiPanel();
+    syncSheet();
     if (view === 'route' && els.routePanel) {
       els.routePanel.scrollTop = 0;
       if (els.routeLegend && state.focusedLeg < 0) els.routeLegend.scrollLeft = 0;
     }
     if (view === 'poi' && !state.poiActive && els.poiFilters) els.poiFilters.scrollTop = 0;
     if (state.map) state.map.resize();
+  }
+
+  // 只有栏头控制抽屉，列表的竖滑、分段的横滑和地图手势仍交给各自的容器。
+  function bindSheet() {
+    if (!els.resultSize || !portrait) return;
+    var head = els.resultSize.parentElement;
+    var drag = null;
+    var suppressClick = false;
+    function snap(size) {
+      if (size === 'compact') return setResultView('compact');
+      if (sheet === 'compact') return setResultView(lastView, size);
+      sheet = size;
+      syncSheet();
+      if (state.map) state.map.resize();
+    }
+    function finish(event) {
+      if (!drag || (event && event.pointerId !== drag.id)) return;
+      // 触摸会先隐式捕获子元素。转交给栏头时，子元素的丢失事件也会冒泡。
+      if (event && event.type === 'lostpointercapture' && event.target !== head) return;
+      var start = drag;
+      drag = null;
+      if (!start.moving) return;
+      els.result.style.removeProperty('--drag-height');
+      var next = start.sheet;
+      if (event && event.type === 'pointerup') {
+        var dy = start.y - event.clientY;
+        if (Math.abs(dy) > 30) {
+          var jump = Math.abs(dy) > window.innerHeight * 0.48;
+          if (dy > 0) next = start.sheet === 'compact' && !jump ? 'half' : 'full';
+          else next = start.sheet === 'full' && !jump ? 'half' : 'compact';
+        }
+      }
+      snap(next);
+    }
+    head.addEventListener('pointerdown', function (event) {
+      if (!portrait.matches || !event.isPrimary || event.button !== 0) return;
+      suppressClick = false;
+      if (event.target.closest('button:not(#result-size)')) return;
+      drag = { id: event.pointerId, y: event.clientY, height: els.result.offsetHeight, sheet: sheet };
+    });
+    head.addEventListener('pointermove', function (event) {
+      if (!drag || event.pointerId !== drag.id) return;
+      var dy = drag.y - event.clientY;
+      if (!drag.moving) {
+        if (Math.abs(dy) < 7) return;
+        head.setPointerCapture(event.pointerId);
+        drag.moving = suppressClick = true;
+        if (sheet === 'compact') setResultView(lastView);
+      }
+      els.result.style.setProperty('--drag-height', drag.height + dy + 'px');
+    });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (type) {
+      head.addEventListener(type, finish);
+    });
+    els.resultSize.addEventListener('click', function (event) {
+      if (suppressClick && event.detail) return;
+      snap(sheet === 'half' ? 'full' : 'half');
+    });
+    // 全屏列表之上的地图只有窄条，定位前先腾出足够的绘图空间。
+    function revealMap() {
+      if (portrait.matches && sheet === 'full') snap('half');
+    }
+    els.fitBtn.addEventListener('click', revealMap, true);
+    els.stationList.addEventListener('click', revealMap, true);
+    els.routeLegend.addEventListener('click', revealMap, true);
+    portrait.addEventListener('change', function () {
+      finish();
+      syncSheet();
+    });
+    syncSheet();
+    if (window.ResizeObserver) {
+      new ResizeObserver(function () {
+        if (state.map && !drag) state.map.resize();
+      }).observe(document.getElementById('map-wrap'));
+    }
   }
 
   function hideResult() {
@@ -146,7 +242,7 @@ window.createMetroResultPanel = function (options) {
     var text = '还没有查询结果';
     if (state.poiLoading) text = '正在查询…';
     else if (state.poiView === 'results') {
-      text = state.poiFailures.size ? '' : '没有找到符合条件的店铺，可调整筛选条件再试。';
+      text = state.poiFailures.size || poiSearch.paused ? '' : '没有找到符合条件的店铺，可调整筛选条件再试。';
     }
     els.poiList.innerHTML = text ? '<li class="empty">' + text + '</li>' : '';
   }
@@ -218,7 +314,7 @@ window.createMetroResultPanel = function (options) {
     if (els.routePanel) els.routePanel.hidden = state.poiDrawerOpen;
     if (!show) return;
     if (els.poiQueryBtn) {
-      els.poiQueryBtn.disabled = state.poiLoading || state.lineLoading;
+      els.poiQueryBtn.disabled = state.poiLoading || state.lineLoading || !!(window.navigator && window.navigator.onLine === false);
       els.poiQueryBtn.textContent = state.poiLoading ? '查询中…' : '查询周边';
     }
   }
@@ -228,7 +324,9 @@ window.createMetroResultPanel = function (options) {
     if (state.poiView !== 'results') setPoiView('results');
     if (!retryCount && els.poiList && !Object.keys(state.poiShops).length) els.poiList.innerHTML = '';
     els.poiNoticeText.textContent = text;
-    els.poiRetry.hidden = !retryCount;
+    els.poiRetry.hidden = !retryCount && !poiSearch.paused;
+    if (poiSearch.paused) els.poiRetry.textContent = '继续查询';
+    els.poiRetry.disabled = !!(window.navigator && window.navigator.onLine === false);
     if (retryCount) els.poiRetry.textContent = (hasWalkFailure ? '重试失败查询' : '重试失败站点') + '（' + retryCount + '）';
     els.poiNotice.hidden = false;
   }
@@ -241,6 +339,7 @@ window.createMetroResultPanel = function (options) {
   }
 
   function bindEvents() {
+    bindSheet();
     if (els.stationList) {
       els.stationList.addEventListener('click', function (event) {
         var loadButton = event.target.closest ? event.target.closest('.station-load') : null;
@@ -294,7 +393,15 @@ window.createMetroResultPanel = function (options) {
       els.poiQueryBtn.addEventListener('click', runPoiForKeys);
     }
     if (els.poiRetry) {
+      function updateNetwork() {
+        els.poiRetry.disabled = !window.navigator.onLine;
+        renderPoiPanel();
+      }
+      window.addEventListener('online', updateNetwork);
+      window.addEventListener('offline', updateNetwork);
       els.poiRetry.addEventListener('click', function () {
+        var resume = poiSearch.paused;
+        if (resume) return runPoiQueryForStations(resume.targets, resume.walkLegs, resume.focusTarget);
         var targets = poiSearch.failedTargets();
         if (targets.length) runPoiQueryForStations(targets);
       });
@@ -311,7 +418,7 @@ window.createMetroResultPanel = function (options) {
         if (!button) return;
         var shop = state.poiShops[button.getAttribute('data-shop-id')];
         if (!shop) return;
-        focusShop(shop);
+        focusShop(shop, button);
       });
     }
     if (els.planList) {
@@ -323,7 +430,7 @@ window.createMetroResultPanel = function (options) {
       });
     }
     els.resultToggle.addEventListener('click', function () {
-      setResultView(els.resultBody.hidden ? 'route' : 'compact');
+      setResultView(els.resultBody.hidden ? lastView : 'compact');
     });
   }
 

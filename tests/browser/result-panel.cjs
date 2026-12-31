@@ -5,16 +5,32 @@ const { pathToFileURL } = require('node:url');
 const { chromium, webkit } = require('playwright');
 
 async function check(browser, width, height, mobile) {
+  console.log(browser.browserType().name(), width + '×' + height);
   const page = await browser.newPage({ viewport: { width, height }, hasTouch: true, isMobile: mobile });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/config.local.js', route => route.fulfill({ body: '' }));
   await page.goto(pathToFileURL(path.resolve(__dirname, '../../index.html')).href);
+  if (mobile && height > width) {
+    await page.locator('#city-picker input').fill('s');
+    const lastCityBottom = await page.evaluate(() => {
+      const view = window.visualViewport;
+      Object.defineProperty(view, 'height', { configurable: true, value: 270 });
+      view.dispatchEvent(new Event('resize'));
+      const list = document.getElementById('city-options');
+      list.scrollTop = list.scrollHeight;
+      const bottom = list.lastElementChild.getBoundingClientRect().bottom;
+      delete view.height;
+      view.dispatchEvent(new Event('resize'));
+      return bottom;
+    });
+    assert.ok(lastCityBottom > 0 && lastCityBottom <= 270, '键盘上方可以滚动到最后一个城市');
+  }
   await page.evaluate(() => {
     document.querySelector('#city-picker').close();
     const app = window.__metroPoiDebug;
     const s = app.state;
-    s.map = { add() {}, remove() {}, resize() {}, getZoom() { return 12; }, setFitView() {} };
+    s.map = { add() {}, remove() {}, resize() {}, getZoom() { return 12; }, setFitView() {}, setZoomAndCenter() {} };
     s.AMap = {
       Pixel: class {}, Marker: class { on() {} }, Polyline: class { hide() {} show() {} },
       PlaceSearch: class {
@@ -112,6 +128,76 @@ async function check(browser, width, height, mobile) {
   assert.equal(await el('.poi-item').count(), 20);
   const first = await el('.poi-item').first().boundingBox();
   assert.ok(first.y >= (await list.boundingBox()).y && first.y < height);
+  if (mobile && width > height) {
+    const map = await el('#map').boundingBox();
+    const side = await el('#result').boundingBox();
+    assert.ok(map.x + map.width <= side.x + 1 && map.height > height * 0.75);
+    assert.ok(first.y + first.height <= height, '横屏能看到整条记录');
+  }
+  if (mobile && height > width) {
+    const bar = el('#result-size');
+    const initial = (await el('#result').boundingBox()).height;
+    const drag = async dy => {
+      const box = await bar.boundingBox();
+      const x = box.x + 16, y = box.y + 16;
+      if (browser.browserType() === chromium) {
+        const cdp = await page.context().newCDPSession(page);
+        const send = (type, delta) => cdp.send('Input.dispatchTouchEvent', {
+          type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: y + delta }],
+        });
+        await send('touchStart', 0);
+        await send('touchMove', dy / 3);
+        await send('touchMove', dy);
+        await send('touchEnd', dy);
+        await cdp.detach();
+      } else {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x, y + dy, { steps: 5 });
+        await page.mouse.up();
+      }
+    };
+    await drag(-120);
+    assert.ok((await el('#result').boundingBox()).height > height * 0.8, '上拖到大屏');
+    await drag(90);
+    assert.equal((await el('#result').boundingBox()).height, initial);
+    await drag(90);
+    await checkBar();
+    await drag(-100);
+    assert.ok(await list.isVisible(), '重新上拖回到店铺列表');
+    // 连续四次合成快速滑动后，给 Chromium 留出结束甩动手势的时间再测点按。
+    if (browser.browserType() === chromium) await page.waitForTimeout(300);
+    const waitSheet = size => el('#result[data-sheet="' + size + '"]').waitFor({ timeout: 2500 });
+    await bar.tap();
+    await waitSheet('full');
+    assert.ok((await el('#result').boundingBox()).height > height * 0.8);
+    await bar.tap();
+    await waitSheet('half');
+    assert.equal((await el('#result').boundingBox()).height, initial);
+    await bar.tap();
+    await waitSheet('full');
+    await el('#fit-btn').tap();
+    await waitSheet('half');
+    assert.equal((await el('#result').boundingBox()).height, initial, '大屏点回到路线应露出地图');
+  }
+  await page.evaluate(() => {
+    const shop = Object.values(window.__metroPoiDebug.state.poiShops)[0];
+    Object.assign(shop, { photos: ['./assets/shop.svg'], address: '深圳市南山区酒店大厦东侧'.repeat(12),
+      cost: '399', rating: '4.9', tel: '0755-12345678;0755-22223333', openTime: '全天' });
+  });
+  await el('.poi-item').first().tap();
+  await el('#shop-card[open]').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'shop-card-close');
+  const card = await el('#shop-card-content').evaluate(mid => {
+    const top = id => document.getElementById(id).getBoundingClientRect().top;
+    const header = top('shop-card-close'), copy = top('shop-card-copy');
+    mid.scrollTop = mid.scrollHeight;
+    return { fixed: header === top('shop-card-close') && copy === top('shop-card-copy'),
+      scroll: mid.scrollTop, visible: header >= 0 && copy + 44 <= innerHeight };
+  });
+  assert.ok(card.fixed && card.visible && card.scroll > 0, JSON.stringify(card));
+  await el('#shop-card-close').tap();
+  assert.ok(await el('.poi-item').first().evaluate(item => document.activeElement === item));
   await list.evaluate(node => { node.scrollTop = 190; });
   await toggle.tap();
   assert.ok(await list.isHidden());
@@ -128,6 +214,37 @@ async function check(browser, width, height, mobile) {
   await el('#poi-open-btn').tap();
   assert.equal(await el('.poi-item').count(), 20);
   assert.equal(await list.evaluate(node => node.scrollTop), 190);
+  if (width === 393) {
+    await page.evaluate(() => {
+      const app = window.__metroPoiDebug;
+      window.pendingSearch = null;
+      window.savedPlaceSearch = app.state.AMap.PlaceSearch;
+      app.state.AMap.PlaceSearch = class {
+        searchNearBy(keyword, center, radius, done) { window.pendingSearch = done; }
+      };
+      app.runPoiQueryForStations([{ key: 'extra', name: '新站', lng: 121.6, lat: 31.3 }]);
+    });
+    await page.waitForFunction(() => !!window.pendingSearch);
+    await page.context().setOffline(true);
+    await el('#poi-retry').waitFor({ state: 'visible', timeout: 3000 });
+    assert.ok(await el('#poi-retry').isDisabled());
+    assert.equal(await el('#poi-retry').innerText(), '继续查询');
+    await page.evaluate(() => {
+      window.pendingSearch('complete', { poiList: { pois: [{ name: '迟到酒店', location: [121.6, 31.3] }] } });
+      window.pendingSearch = null;
+    });
+    await page.context().setOffline(false);
+    await el('#poi-retry').tap();
+    await page.waitForFunction(() => !!window.pendingSearch);
+    await page.evaluate(() => {
+      window.__metroPoiDebug.state.AMap.PlaceSearch = window.savedPlaceSearch;
+      window.pendingSearch('no_data', {});
+    });
+    await page.waitForFunction(() => !window.__metroPoiDebug.state.poiLoading);
+    assert.equal(await el('.poi-item').count(), 20);
+    assert.ok(await el('#poi-retry').isHidden());
+    assert.ok(await page.evaluate(() => window.__metroPoiDebug.state.poiQueried.extra));
+  }
   await toggle.tap();
   await el('#poi-radius').selectOption('2000');
   assert.ok(await toggle.isHidden());

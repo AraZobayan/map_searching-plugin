@@ -40,6 +40,7 @@ const server = http.createServer((req, res) => {
 });
 
 async function run(browser) {
+  console.log(browser.browserType().name());
   const base = 'http://127.0.0.1:' + server.address().port + '/preview/';
   const page = await browser.newPage({ viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true });
   page.setDefaultTimeout(10000);
@@ -113,6 +114,27 @@ async function run(browser) {
   await page.locator('#city-options button').first().click();
   await page.locator('#error.show').waitFor();
   assert.equal(configRequests, 1);
+  await page.locator('#reload-map').click();
+  await page.waitForSelector('#city-picker[open]');
+  // 用测试加载器记录 SDK 启动前的代理配置，不发送真实高德请求。
+  await page.evaluate(() => {
+    window.MAP_CONFIG = { key: 'test', serviceHost: '/_AMapService' };
+    const append = document.head.appendChild.bind(document.head);
+    document.head.appendChild = node => {
+      if (node.src !== 'https://webapi.amap.com/loader.js') return append(node);
+      window.AMapLoader = { load() {
+        window.testProxy = window._AMapSecurityConfig;
+        return Promise.reject(new Error('mock'));
+      } };
+      node.onload();
+      return node;
+    };
+  });
+  await page.locator('#city-options button').first().click();
+  await page.locator('#error.show').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.testProxy), { serviceHost: new URL('/_AMapService', base).href });
+  assert.equal(configRequests, 1);
+  console.log('重新加载后可选城，代理模式仅传入同源代理地址');
   assert.deepEqual(errors, []);
   console.log('稍后保留当前页面，确认更新后切换版本并清除旧缓存，选城才请求配置');
 }

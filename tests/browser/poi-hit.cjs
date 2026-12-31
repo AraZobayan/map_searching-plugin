@@ -8,7 +8,7 @@ const { chromium } = require('playwright');
 
 const root = path.resolve(__dirname, '../..');
 const baseline = process.argv[2];
-const screenshotDir = path.join(root, 'assets/media/poi-hit', baseline ? 'before' : 'after');
+const screenshotDir = process.env.POI_SCREENSHOT_DIR || path.join(root, 'assets/media/poi-hit', baseline ? 'before' : 'after');
 
 // 只使用 SDK 的地图和覆盖物，不调用路线或周边搜索。远站比测试店铺离路线更远。
 async function checkRouteFrame(page) {
