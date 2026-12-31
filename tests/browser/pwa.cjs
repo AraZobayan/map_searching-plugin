@@ -118,10 +118,12 @@ async function run(browser) {
   await page.locator('#reload-map').click();
   await page.waitForSelector('#city-picker[open]');
   // 第二次选城改用 Netlify 函数生成的脚本，仍拦住 SDK，不发送真实高德请求。
-  const { default: amap } = await import('../../netlify/functions/amap.mjs');
-  process.env.AMAP_JS_KEY = 'mock-web';
-  process.env.AMAP_SECURITY_JS_CODE = 'mock-secret';
+  const { default: amap } = await import('../../netlify/edge-functions/amap.js');
+  globalThis.Netlify = { env: new Map([
+    ['AMAP_JS_KEY', 'mock-web'], ['AMAP_SECURITY_JS_CODE', 'mock-secret'],
+  ]) };
   const config = await amap(new Request(new URL('/config.local.js', base)));
+  delete globalThis.Netlify;
   assert.equal(config.status, 200);
   configScript = await config.text();
   await page.evaluate(() => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import vm from 'node:vm';
-import amap, { config } from '../netlify/functions/amap.mjs';
+import amap, { config } from '../netlify/edge-functions/amap.js';
 
 const origin = 'https://test.example';
 const proxy = '/_AMapService';
@@ -9,13 +9,17 @@ const search = proxy + '/v3/place/around?key=mock-web&keywords=%E8%8C%B6%20%E9%A
 const call = (path, options) => amap(new Request(origin + path, options));
 
 beforeEach(t => {
-  process.env.AMAP_JS_KEY = 'mock-web';
-  process.env.AMAP_SECURITY_JS_CODE = 'mock-secret';
+  globalThis.Netlify = { env: new Map([
+    ['AMAP_JS_KEY', 'mock-web'], ['AMAP_SECURITY_JS_CODE', 'mock-secret'],
+  ]) };
   t.mock.method(globalThis, 'fetch', () => { throw new Error('未模拟的请求'); });
 });
 
+afterEach(() => { delete globalThis.Netlify; });
+
 test('线上脚本只提供 Web Key 和同源代理地址', async () => {
   assert.deepEqual(config.path, ['/config.local.js', proxy + '/*']);
+  assert.deepEqual(config.rateLimit, { windowLimit: 120, windowSize: 60, aggregateBy: ['ip', 'domain'] });
   const res = await call('/config.local.js');
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /javascript/);
@@ -29,7 +33,7 @@ test('线上脚本只提供 Web Key 和同源代理地址', async () => {
 });
 
 test('缺失变量时配置和代理均停止服务', async () => {
-  delete process.env.AMAP_SECURITY_JS_CODE;
+  Netlify.env.delete('AMAP_SECURITY_JS_CODE');
   assert.equal((await call('/config.local.js')).status, 503);
   assert.equal((await call(search)).status, 503);
   assert.equal(fetch.mock.callCount(), 0);
@@ -46,7 +50,18 @@ test('代理保留查询串和 JSONP，向固定上游添加安全密钥，不�
   assert.equal(new Headers(options.headers).has('cookie'), false);
   assert.equal(res.headers.has('set-cookie'), false);
   assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.match(res.headers.get('server-timing'), /^amap;dur=\d+$/);
   assert.equal(await res.text(), 'cb({})');
+});
+
+test('边缘代理不改写二进制地图样式', async () => {
+  const bytes = Uint8Array.of(0, 255, 200, 123, 34, 17);
+  fetch.mock.mockImplementation(() => new Response(bytes, {
+    headers: { 'content-type': 'application/octet-stream' },
+  }));
+  const res = await call(proxy + '/v4/map/styles?key=mock-web');
+  assert.equal(res.headers.get('content-type'), 'application/octet-stream');
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes);
 });
 
 test('输入提示的 JSONP 即使上游标为 JSON，也能在严格 MIME 检查下执行', async () => {

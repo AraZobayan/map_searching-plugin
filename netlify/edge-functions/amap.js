@@ -28,9 +28,9 @@ function serviceURL(pathname) {
 
 // 高德有时把 JSONP 标为 application/json，Netlify 的 nosniff 会阻止 SDK 执行回调。
 // 仅在函数名匹配且参数是单个合法 JSON 值时才改为脚本类型。
-function responseType(type, callback, data) {
+function responseType(type, callback, text) {
   if (!callback || !/^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*$/.test(callback)) return type;
-  const script = data.toString('utf8').trim().replace(/;$/, '');
+  const script = text.trim().replace(/;$/, '');
   if (!script.startsWith(callback + '(') || !script.endsWith(')')) return type;
   try {
     JSON.parse(script.slice(callback.length + 1, -1));
@@ -56,8 +56,8 @@ export default async function amap(request) {
     return respond('禁止跨站调用', 403);
   }
 
-  const key = process.env.AMAP_JS_KEY?.trim();
-  const secret = process.env.AMAP_SECURITY_JS_CODE?.trim();
+  const key = Netlify.env.get('AMAP_JS_KEY')?.trim();
+  const secret = Netlify.env.get('AMAP_SECURITY_JS_CODE')?.trim();
   if (!key || !secret || key === secret) return respond('请检查 Netlify 的高德环境变量', 503);
 
   if (url.pathname === '/config.local.js') {
@@ -85,15 +85,21 @@ export default async function amap(request) {
   // 保留 SDK 原始查询串。不要把浏览器的 Cookie、鉴权头或上游重定向带到另一端。
   target.search = (url.search ? url.search + '&' : '?') + 'jscode=' + encodeURIComponent(secret);
   try {
+    const start = performance.now();
     const upstream = await fetch(target, {
       method, body, redirect: 'error', signal: AbortSignal.timeout(9000),
       headers: { Referer: url.origin + '/' },
     });
     if (!upstream.ok) return respond('高德服务请求失败', upstream.status === 429 ? 429 : 502);
-    const data = Buffer.from(await upstream.arrayBuffer());
-    if (data.includes(secret)) return respond('高德服务响应异常', 502);
+    const data = await upstream.arrayBuffer();
+    const duration = Math.round(performance.now() - start);
+    // 保留上游原始字节，文本仅用于密钥检查和识别 JSONP。
+    const text = new TextDecoder().decode(data);
+    if (text.includes(secret)) return respond('高德服务响应异常', 502);
     const type = upstream.headers.get('content-type') || 'application/octet-stream';
-    return respond(data, 200, responseType(type, url.searchParams.get('callback'), data));
+    const response = respond(data, 200, responseType(type, url.searchParams.get('callback'), text));
+    response.headers.set('Server-Timing', 'amap;dur=' + duration);
+    return response;
   } catch {
     // fetch 异常可能包含带安全密钥的完整 URL。
     return respond('高德服务暂时不可用', 502);
