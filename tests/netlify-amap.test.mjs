@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { beforeEach, test } from 'node:test';
+import vm from 'node:vm';
+import amap, { config } from '../netlify/functions/amap.mjs';
+
+const origin = 'https://test.example';
+const proxy = '/_AMapService';
+const search = proxy + '/v3/place/around?key=mock-web&keywords=%E8%8C%B6%20%E9%A5%AE';
+const call = (path, options) => amap(new Request(origin + path, options));
+
+beforeEach(t => {
+  process.env.AMAP_JS_KEY = 'mock-web';
+  process.env.AMAP_SECURITY_JS_CODE = 'mock-secret';
+  t.mock.method(globalThis, 'fetch', () => { throw new Error('未模拟的请求'); });
+});
+
+test('线上脚本只提供 Web Key 和同源代理地址', async () => {
+  assert.deepEqual(config.path, ['/config.local.js', proxy + '/*']);
+  const res = await call('/config.local.js');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /javascript/);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const script = await res.text();
+  assert.doesNotMatch(script, /mock-secret|securityJsCode/);
+  const window = {};
+  vm.runInNewContext(script, { window });
+  assert.deepEqual(structuredClone(window.MAP_CONFIG), { key: 'mock-web', serviceHost: proxy });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('缺失变量时配置和代理均停止服务', async () => {
+  delete process.env.AMAP_SECURITY_JS_CODE;
+  assert.equal((await call('/config.local.js')).status, 503);
+  assert.equal((await call(search)).status, 503);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('代理保留查询串和 JSONP，向固定上游添加安全密钥，不传递 Cookie', async () => {
+  fetch.mock.mockImplementation(() => new Response('cb({})', {
+    headers: { 'content-type': 'application/javascript', 'set-cookie': 'upstream=1' },
+  }));
+  const res = await call(search + '&callback=cb', { headers: { cookie: 'client=1', origin } });
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url.href, 'https://restapi.amap.com' + search.slice(proxy.length) + '&callback=cb&jscode=mock-secret');
+  assert.equal(options.redirect, 'error');
+  assert.equal(new Headers(options.headers).has('cookie'), false);
+  assert.equal(res.headers.has('set-cookie'), false);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(await res.text(), 'cb({})');
+});
+
+test('公交表单与地图样式请求分别路由', async () => {
+  fetch.mock.mockImplementation(() => Response.json({ status: '1' }));
+  const body = new URLSearchParams({ key: 'mock-web', city: '杭州' });
+  const transit = await call(proxy + '/v5/direction/transit/integrated', { method: 'POST', body });
+  assert.equal(transit.status, 200);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url.href, 'https://restapi.amap.com/v5/direction/transit/integrated?jscode=mock-secret');
+  assert.equal(options.body.get('city'), '杭州');
+  await call(proxy + '/v4/map/styles?key=mock-web');
+  assert.equal(fetch.mock.calls[1].arguments[0].hostname, 'webapi.amap.com');
+});
+
+test('拒绝跨站、无关路径和伪造凭据，未向上游发送请求', async () => {
+  assert.equal((await call(search, { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await call(search, { method: 'DELETE' })).status, 405);
+  assert.equal((await call(proxy + '//example.org/?key=mock-web')).status, 404);
+  assert.equal((await call(proxy + '/v3/unrelated?key=mock-web')).status, 404);
+  assert.equal((await call(search + '&key=other')).status, 400);
+  assert.equal((await call(search + '&%6AscOde=other')).status, 400);
+  const body = new URLSearchParams({ jscode: 'other' });
+  assert.equal((await call(search, { method: 'POST', body })).status, 400);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('上游异常、错误正文和凭据回显均不泄露安全密钥', async () => {
+  for (const handler of [
+    url => { throw new Error(url.href); },
+    url => new Response(url.href, { status: 500 }),
+    url => new Response(url.href),
+  ]) {
+    fetch.mock.mockImplementation(handler);
+    const res = await call(search);
+    assert.equal(res.status, 502);
+    assert.doesNotMatch(await res.text(), /mock-secret/);
+  }
+});

@@ -19,6 +19,7 @@ const types = { '.webmanifest': 'application/manifest+json', '.css': 'text/css',
 let version = 1;
 let offline = false;
 let configRequests = 0;
+let configScript = 'window.MAP_CONFIG = {};';
 const server = http.createServer((req, res) => {
   const file = req.url.slice('/preview/'.length);
   if (offline || !req.url.startsWith('/preview/') || (version === 2 && file === 'style.css')) {
@@ -28,7 +29,7 @@ const server = http.createServer((req, res) => {
   res.setHeader('Content-Type', types[path.extname(file)] || 'text/html; charset=utf-8');
   if (file === 'config.local.js') {
     configRequests++;
-    return res.end('window.MAP_CONFIG = {};');
+    return res.end(configScript);
   }
   if (file === 'sw.js') {
     const worker = fs.readFileSync(path.join(root, file), 'utf8');
@@ -116,13 +117,20 @@ async function run(browser) {
   assert.equal(configRequests, 1);
   await page.locator('#reload-map').click();
   await page.waitForSelector('#city-picker[open]');
-  // 用测试加载器记录 SDK 启动前的代理配置，不发送真实高德请求。
+  // 第二次选城改用 Netlify 函数生成的脚本，仍拦住 SDK，不发送真实高德请求。
+  const { default: amap } = await import('../../netlify/functions/amap.mjs');
+  process.env.AMAP_JS_KEY = 'mock-web';
+  process.env.AMAP_SECURITY_JS_CODE = 'mock-secret';
+  const config = await amap(new Request(new URL('/config.local.js', base)));
+  assert.equal(config.status, 200);
+  configScript = await config.text();
   await page.evaluate(() => {
-    window.MAP_CONFIG = { key: 'test', serviceHost: '/_AMapService' };
+    delete window.MAP_CONFIG;
     const append = document.head.appendChild.bind(document.head);
     document.head.appendChild = node => {
       if (node.src !== 'https://webapi.amap.com/loader.js') return append(node);
-      window.AMapLoader = { load() {
+      window.AMapLoader = { load(options) {
+        window.testKey = options.key;
         window.testProxy = window._AMapSecurityConfig;
         return Promise.reject(new Error('mock'));
       } };
@@ -132,9 +140,10 @@ async function run(browser) {
   });
   await page.locator('#city-options button').first().click();
   await page.locator('#error.show').waitFor();
+  assert.equal(await page.evaluate(() => window.testKey), 'mock-web');
   assert.deepEqual(await page.evaluate(() => window.testProxy), { serviceHost: new URL('/_AMapService', base).href });
-  assert.equal(configRequests, 1);
-  console.log('重新加载后可选城，代理模式仅传入同源代理地址');
+  assert.equal(configRequests, 2);
+  console.log('重新选城后从 Netlify 配置脚本取得 Web Key，SDK 使用同源代理');
   assert.deepEqual(errors, []);
   console.log('稍后保留当前页面，确认更新后切换版本并清除旧缓存，选城才请求配置');
 }
