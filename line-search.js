@@ -110,7 +110,10 @@ window.createMetroLineSearch = function (options) {
     if (source === 'LineSearch') {
       var stations = [];
       toArrayLike(result.lineInfo).forEach(function (line, index) {
-        toArrayLike(line && line.stations).forEach(function (stop) {
+        // 高德 JS API 2.0 的 LineSearch 也会把整线站表放在 via_stops。
+        var stops = toArrayLike(line && line.stations);
+        if (stops.length < 2) stops = toArrayLike(line && line.via_stops);
+        stops.forEach(function (stop) {
           if (!stop || typeof stop !== 'object') return;
           // 带上线路名，防止关键词「1号线」模糊命中「11号线」
           stations.push(Object.assign({}, stop, { __lineName: line.name || '', __lineIndex: index }));

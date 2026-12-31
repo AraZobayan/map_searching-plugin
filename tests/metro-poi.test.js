@@ -954,6 +954,32 @@ test('同线凤起路与带地铁站后缀的站表记录相距约 253 米，仍
   assert.equal(app.buildPoiStationUniverse().length, 4);
 });
 
+test('高德 2.0 的 via_stops 首次命中即停，反向乘车复用整线并排除相似线路', async () => {
+  const { app } = loadApp();
+  const sent = [];
+  const mid = stop('途经站', 120.01);
+  const reverse = stop('反向站', 120.012);
+  const raw = st => ({ name: st.name, id: st.id, location: [st.lng, st.lat] });
+  app.state.AMap.LineSearch = class {
+    search(keyword, done) {
+      sent.push(keyword);
+      done('complete', { lineInfo: [
+        { name: '地铁11号线(A--B)', via_stops: [a, c, b].map(raw) },
+        { name: '地铁1号线(A--B)', via_stops: [a, mid, b].map(raw) },
+        { name: '地铁1号线(B--A)', stations: [], via_stops: [b, reverse, a].map(raw) },
+      ] });
+    }
+  };
+  const load = () => app.loadLineStations('杭州', '杭州', '地铁1号线', {});
+  const info = await load();
+  assert.equal(info.source, 'LineSearch');
+  assert.equal(info.attempts.length, 1);
+  assert.equal(info.directions.length, 2);
+  assert.deepEqual(Array.from(app.segmentArcSliceStations(ride(a, b, 180), info).stops, s => s.name), ['A', '途经站', 'B']);
+  assert.deepEqual(Array.from(app.segmentArcSliceStations(ride(b, a, 180), await load()).stops, s => s.name), ['B', '反向站', 'A']);
+  assert.deepEqual(sent, ['地铁1号线']);
+});
+
 test('线路查询失败后可重查，跨方案共享在途和成功的整线请求', async () => {
   const { app } = loadApp();
   let offline = true, calls = 0, finish;

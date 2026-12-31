@@ -1,5 +1,5 @@
 // 发布时随应用文件一起更新版本号，确保新文件写入独立缓存。
-const VERSION = '6.2.1';
+const VERSION = '6.2.2';
 const base = self.registration.scope;
 const prefix = 'metro-shops:' + base + ':';
 const cacheName = prefix + VERSION;
