@@ -11,20 +11,22 @@ window.createMetroPoiSearch = function (options) {
   var queried = {};
   var currentLegs = [];
   var paused = null;
-  var interruptSearch = null;
+  var interrupts = new Set();
 
   function offline() {
     return window.navigator && window.navigator.onLine === false;
   }
 
-  window.addEventListener('offline', function () {
-    if (interruptSearch) interruptSearch();
-  });
+  function interruptAll() {
+    interrupts.forEach(function (interrupt) { interrupt(); });
+  }
+
+  window.addEventListener('offline', interruptAll);
 
   function reset() {
     queryToken += 1;
     paused = null;
-    if (interruptSearch) interruptSearch();
+    interruptAll();
     currentLegs = [];
     walkPoints.clear();
     failures.clear();
@@ -144,11 +146,11 @@ window.createMetroPoiSearch = function (options) {
       }
       var settled = false;
       function interrupt() { finish({ status: 'offline', pois: [] }); }
-      interruptSearch = interrupt;
+      interrupts.add(interrupt);
       function finish(value) {
         if (settled) return;
         settled = true;
-        if (interruptSearch === interrupt) interruptSearch = null;
+        interrupts.delete(interrupt);
         clearTimeout(timer);
         resolve(value);
       }
@@ -190,7 +192,11 @@ window.createMetroPoiSearch = function (options) {
     });
   }
 
-  async function ensurePoiForTarget(target, category, radius, city) {
+  function succeeded(result) {
+    return result.status === 'complete' || result.status === 'no_data';
+  }
+
+  async function loadPoiForTarget(target, category, radius, city) {
     var token = queryToken;
     var cacheKey = poiCacheKey(city, target, category, radius);
     var result = cache.get(cacheKey);
@@ -199,12 +205,17 @@ window.createMetroPoiSearch = function (options) {
     } else {
       result = await searchPoisNearStation(target, category, radius, city);
       if (token !== queryToken || result.status === 'offline') return result;
-      if (result.status !== 'complete' && result.status !== 'no_data') {
+      if (!succeeded(result)) {
+        if (offline()) return { status: 'offline' };
         getDebug().poiErrors.push(target.name + '：' + (result.info || result.status));
         return result;
       }
       cache.set(cacheKey, result);
     }
+    return result;
+  }
+
+  function mergeTarget(target, result) {
     if (target.walkRadius) {
       walkPoints.add(poiStationKey(target));
       // 同一个搜索圆可能用于不同方案，缓存命中时也要按本次折线过滤。
@@ -215,6 +226,12 @@ window.createMetroPoiSearch = function (options) {
       queried[poiStationKey(target)] = true;
       poiStore.merge(result.pois, target);
     }
+  }
+
+  async function ensurePoiForTarget(target, category, radius, city) {
+    var token = queryToken;
+    var result = await loadPoiForTarget(target, category, radius, city);
+    if (token === queryToken && succeeded(result)) mergeTarget(target, result);
     return result;
   }
 
@@ -261,25 +278,42 @@ window.createMetroPoiSearch = function (options) {
 
   async function query({ token, targets, walkLegs, stations, category, radius, city, onWalking }) {
     async function queryTargets(list, remainingWalks) {
-      for (var i = 0; i < list.length; i++) {
-        if (token !== queryToken) return;
-        var target = list[i];
-        var result;
-        try {
-          result = offline() ? { status: 'offline' } :
-            await ensurePoiForTarget(target, category, target.walkRadius || radius, city);
-        } catch (err) {
-          result = { status: 'error', info: messageOf(err) };
+      // 两个任务共用游标，任一个完成就接下一站，不必等另一站。
+      var next = 0;
+      var stopped = false;
+      var results = [];
+      async function worker() {
+        while (next < list.length && token === queryToken && !stopped && !offline()) {
+          var index = next++;
+          var target = list[index];
+          try {
+            results[index] = await loadPoiForTarget(target, category, target.walkRadius || radius, city);
+          } catch (err) {
+            results[index] = { status: 'error', info: messageOf(err) };
+          }
+          if (results[index].status === 'offline') stopped = true;
         }
-        if (token !== queryToken) return;
-        if (result.status === 'offline' || (offline() && !['complete', 'no_data'].includes(result.status))) {
-          paused = { targets: list.slice(i), walkLegs: remainingWalks };
+      }
+      await Promise.all([worker(), worker()]);
+      if (token !== queryToken) return;
+
+      // 同店取首次命中的坐标，按原站序合并，避免受网络返回顺序影响。
+      var remaining = [];
+      list.forEach(function (target, index) {
+        var result = results[index];
+        if (!result || result.status === 'offline') {
+          remaining.push(target);
           return;
         }
         var key = poiStationKey(target);
-        if (result.status === 'complete' || result.status === 'no_data') failures.delete(key);
-        else failures.set(key, { target: target, reason: result.info || result.status });
-      }
+        if (succeeded(result)) {
+          mergeTarget(target, result);
+          failures.delete(key);
+        } else {
+          failures.set(key, { target: target, reason: result.info || result.status });
+        }
+      });
+      if (remaining.length) paused = { targets: remaining, walkLegs: remainingWalks };
     }
 
     await queryTargets(targets, walkLegs);

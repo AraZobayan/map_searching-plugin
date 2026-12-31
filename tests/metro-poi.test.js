@@ -7,8 +7,10 @@ const vm = require('node:vm');
 // 按页面的普通 script 顺序加载，只替换高德服务与 DOM 启动事件。
 function loadApp(document = { readyState: 'loading', addEventListener() {} }) {
   const root = path.resolve(__dirname, '..');
+  const events = new EventTarget();
   const context = vm.createContext({
-    window: { addEventListener() {}, innerHeight: 700 }, document,
+    window: { addEventListener: events.addEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events), innerHeight: 700 }, document,
     console, setTimeout, clearTimeout, requestAnimationFrame() {},
   });
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -205,6 +207,64 @@ test('同编号站点搜索中心移动后，不重放旧圆内的店铺和距�
   await app.runPoiQueryForStations([{ ...a, lng: a.lng + 0.0015 }]);
   assert.equal(calls.length, 2);
   assert.equal(Object.keys(s.poiShops).length, 0);
+});
+
+test('周边最多两项在途，空位立即补上，乱序返回仍按站序合并同店', async () => {
+  const callbacks = [];
+  const { app, s, calls } = walkingQuery([ride(a, b, 600)], (pt, r, done) => callbacks.push(done));
+  const pending = app.runPoiQueryForStations([a, b, c, end]);
+  assert.equal(calls.length, 2);
+  const hotel = { name: '江畔酒店', address: '展览路8号', typecode: '100100' };
+  callbacks[1]('complete', { poiList: { pois: [{ ...hotel, id: 'second', location: [120.019, 30] }] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 3);
+  callbacks[2]('no_data', {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 4);
+  callbacks[3]('no_data', {});
+  callbacks[0]('complete', { poiList: { pois: [{ ...hotel, id: 'first', location: [120.001, 30] }] } });
+  await pending;
+  assert.deepEqual(Object.keys(s.poiShops), ['first']);
+  assert.equal(s.poiShops.first.lng, 120.001);
+  assert.equal(Object.keys(s.poiShops.first.stationOptions).length, 2);
+  assert.equal(s.poiCache.size, 4);
+  await app.runPoiQueryForStations([a, b, c, end]);
+  assert.equal(calls.length, 4);
+  assert.equal(s.debug.poiCacheHits, 4);
+});
+
+test('并发断网同时暂停两个请求，跳过已完成的站，迟到响应不能污染续查', async () => {
+  const callbacks = [];
+  const { app, s, els, calls, window } = walkingQuery([ride(a, b, 600)], (pt, r, done) => callbacks.push(done));
+  window.navigator = { onLine: true };
+  const pending = app.runPoiQueryForStations([a, b, c, end]);
+  assert.equal(calls.length, 2);
+  callbacks[1]('complete', { poiList: { pois: [{ id: 'saved', name: '沿途酒店', location: [120.02, 30] }] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 3);
+  window.navigator.onLine = false;
+  window.dispatchEvent(new Event('offline'));
+  await pending;
+  assert.equal(calls.length, 3);
+  assert.equal(els['poi-retry'].textContent, '继续查询');
+  assert.deepEqual(Object.keys(s.poiShops), ['saved']);
+  assert.equal(s.poiFailures.size, 0);
+  window.navigator.onLine = true;
+  window.dispatchEvent(new Event('online'));
+  const resumed = els['poi-retry'].click();
+  assert.equal(calls.length, 5);
+  callbacks[0]('complete', { poiList: { pois: [{ id: 'late', name: '旧酒店', location: [120, 30] }] } });
+  callbacks[2]('error', 'NETWORK_ERROR');
+  callbacks[3]('no_data', {});
+  callbacks[4]('no_data', {});
+  await new Promise(resolve => setImmediate(resolve));
+  callbacks[5]('no_data', {});
+  await resumed;
+  assert.deepEqual(calls.map(x => [x.center.lng, x.center.lat]),
+    [a, b, c, a, c, end].map(st => [st.lng, st.lat]));
+  assert.equal(s.poiFailures.size, 0);
+  assert.deepEqual(Object.keys(s.poiShops), ['saved']);
+  assert.equal(s.poiCache.size, 4);
 });
 
 test('周边查询中断网暂停，继续时只查剩余目标，保留已有店铺', async () => {
@@ -629,17 +689,18 @@ test('补查失败仅重试失败点，切换步行开关不自动查询，加�
 });
 
 test('补查时关闭开关，旧结果不写入缓存，也不再查询后续步行段', async () => {
-  let finish;
+  const callbacks = [];
   const { app, s, calls, els } = walkingQuery([walk([120, 30], [120.06, 30])], (pt, r, done) => {
-    finish = () => done('complete', { poiList: { pois: [{ id: 'hotel', name: '沿途酒店', location: pt }] } });
+    callbacks.push(() => done('complete', { poiList: { pois: [{ id: 'hotel', name: '沿途酒店', location: pt }] } }));
   });
   const pending = app.runPoiForKeys();
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
   els['poi-walking'].checked = false;
   els['poi-walking'].change();
-  finish();
   await pending;
-  assert.equal(calls.length, 1);
+  callbacks.forEach(finish => finish());
+  assert.equal(calls.length, 2);
   assert.equal(els['poi-filters'].hidden, false);
   assert.equal(els['poi-results'].hidden, true);
   assert.deepEqual(Object.keys(s.poiShops), []);
