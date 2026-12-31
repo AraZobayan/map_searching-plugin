@@ -55,7 +55,12 @@ async function check(browser, width, height, mobile) {
       const line = i === 1 ? '地铁10号线' : '地铁11号线';
       const transit = { path: [[on.lng, on.lat], [off.lng, off.lat]] };
       if (i % 2 === 0) return { transit_mode: 'WALK', transit };
-      s.lineCache.set('|' + line, { stations: [on, off], status: 'hit', source: 'LineSearch' });
+      const stations = [on, off];
+      if (i === 1) {
+        Object.assign(transit, { via_num: 0, via_stops: [] });
+        stations.push({ name: '段外测试站', lng: 121.7, lat: 31.28 });
+      }
+      s.lineCache.set('|' + line, { stations, status: 'hit', source: 'LineSearch' });
       return { transit_mode: 'SUBWAY', instruction: '乘坐' + line + '(上行)',
         transit: { ...transit, on_station: on, off_station: off } };
     });
@@ -210,6 +215,11 @@ async function check(browser, width, height, mobile) {
   await el('#poi-open-btn').tap();
   assert.ok(await list.isVisible());
   await el('#poi-open-btn').tap();
+  assert.equal(await el('.badge-outside').count(), 0);
+  await el('#extra-stations').tap();
+  await el('.badge-outside').waitFor({ state: 'visible' });
+  assert.equal(await el('#extra-stations').count(), 0);
+  assert.equal(await el('.badge-outside').count(), 1);
   await el('.plan-selected').tap();
   await checkBar();
   await el('#poi-open-btn').tap();

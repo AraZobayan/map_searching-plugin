@@ -81,8 +81,16 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     return (segment && segment.transit) || {};
   }
 
-  // 线路名只存在于 instruction，如「乘坐地铁1号线(湘湖--萧山国际机场)…」→ 地铁1号线
+  function transferLineName(segment) {
+    var lines = segmentTransit(segment).lines;
+    if (!Array.isArray(lines) || lines.length !== 1 || typeof lines[0]?.name !== 'string') return '';
+    return lines[0].name;
+  }
+
+  // 多条备选线路时仍按乘车说明识别本段实际使用的线路。
   function segmentLineName(segment) {
+    var name = transferLineName(segment).replace(/[(（].*$/, '').trim();
+    if (name) return name;
     var instruction = String((segment && segment.instruction) || '').trim();
     if (instruction) {
       var match = instruction.match(/乘坐(.+?)[\(（]/);
@@ -148,11 +156,49 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
     return { on: on, off: off, legacy: legacy };
   }
 
-  // 方案里的线路名（按出现顺序去重）
-  function planLineNames(plan) {
+  function validTransferStop(stop) {
+    // 空坐标分量转成数字后可能为 0，国内城市的经纬度均不在零度线上。
+    return stop && Number.isFinite(stop.lng) && Number.isFinite(stop.lat) &&
+      stop.lng !== 0 && stop.lat !== 0 && Math.abs(stop.lng) <= 180 && Math.abs(stop.lat) <= 90;
+  }
+
+  // Transfer 给出的是这一段实际乘坐的站序，不按整线或折线重新排序。
+  // 返回 null 表示需要补站。只有明确的 0 才能把空站表当成相邻两站。
+  function transferStops(segment, ends) {
+    var transit = segmentTransit(segment);
+    var count = transit.via_num;
+    if (typeof count === 'string' && /^\d+$/.test(count.trim())) count = Number(count);
+    if (!Number.isInteger(count) || count < 0) return null;
+    var raw = transit.via_stops;
+    if (count === 0 && raw == null) raw = [];
+    if (!Array.isArray(raw) || raw.length !== count) return null;
+
+    ends = ends || segmentStations(segment);
+    if (!validTransferStop(ends.on) || !validTransferStop(ends.off)) return null;
+    var stops = [ends.on];
+    for (var item of raw) {
+      var stop;
+      try {
+        stop = normalizeStop(item);
+      } catch (err) {
+        // SDK 可能拒绝构造无效坐标，此时仍可从线路站表恢复。
+        return null;
+      }
+      if (!validTransferStop(stop) || !String(item.name || '').trim() ||
+          sameStation(stops[stops.length - 1], stop)) return null;
+      stops.push(stop);
+    }
+    if (sameStation(stops[stops.length - 1], ends.off)) return null;
+    stops.push(ends.off);
+    return stops;
+  }
+
+  // 同名线路可能乘坐多次，先逐段判断是否需要补站，再按出现顺序去重。
+  function planLineNames(plan, options) {
     var names = [];
     planSegments(plan).forEach(function (segment) {
       if (segmentMode(segment) === 'WALK') return;
+      if (options && options.missingOnly && transferStops(segment)) return;
       var name = segmentLineName(segment);
       if (name && names.indexOf(name) < 0) names.push(name);
     });
@@ -223,6 +269,11 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
       var mode = segmentMode(segment);
       if (!mode || mode === 'WALK') return;
       var ends = segmentStations(segment);
+      var stops = transferStops(segment, ends);
+      if (stops) {
+        stops.forEach(function (stop) { push([stop.lng, stop.lat]); });
+        return;
+      }
       if (ends.on) push([ends.on.lng, ends.on.lat]);
       // 旧结构兼容：busline 的 via_stops
       if (ends.legacy) {
@@ -317,7 +368,8 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
   function directionForSegment(segment, info) {
     if (!info || !info.directions || !info.directions.length) return info;
     var ends = segmentStations(segment);
-    var instruction = String(segment.instruction || '').replace(/（/g, '(').replace(/）/g, ')');
+    var instruction = (transferLineName(segment) + ' ' + (segment.instruction || ''))
+      .replace(/（/g, '(').replace(/）/g, ')');
     var candidates = [];
     info.directions.forEach(function (group) {
       var on = locateStationIndex(group.stations, ends.on);
@@ -376,6 +428,11 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
   // 投影会把段外相邻站压到端点。只按里程筛选严格位于两端之间的途经站。
   function segmentArcSliceStations(segment, lineInfo) {
     var ends = segmentStations(segment);
+    var stops = transferStops(segment, ends);
+    if (stops) {
+      return { method: 'transfer', stops: stops, ends: ends, missing: false,
+        candidateCount: stops.length, keptCount: stops.length, dropped: [], droppedTotal: 0 };
+    }
     var directional = lineInfo && lineInfo.directions && lineInfo.directions.length;
     lineInfo = directionForSegment(segment, lineInfo);
     var sequence = lineInfo && lineInfo.stations ? lineInfo.stations : [];
@@ -445,7 +502,7 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
       return onProjection.s <= offProjection.s ? a.s - b.s : b.s - a.s;
     });
 
-    var stops = [ends.on];
+    stops = [ends.on];
     kept.forEach(function (item) {
       var last = stops[stops.length - 1];
       if (last && (sameStation(last, item.stop) || (last.name && last.name === item.stop.name))) return;
@@ -570,7 +627,7 @@ window.createMetroRouteParser = function (toLngLat, travelTime) {
           var lineName = segmentLineName(segment);
           var ends = segmentStations(segment);
           var lineInfo = lineName && lineStations ? lineStations[lineName] : null;
-          // 优先按折线里程截取；折线不足时函数内部退回下标法
+          // 优先使用换乘自带的站序，缺失时再截取整线。
           var slice = segmentArcSliceStations(segment, lineInfo);
 
           if (slice.stops.length) {

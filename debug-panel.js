@@ -197,7 +197,8 @@ window.createMetroDebugPanel = function (options) {
     if (d.segmentSlices && d.segmentSlices.length) {
       lines.push('段截取：');
       d.segmentSlices.forEach(function (sliceInfo) {
-        var methodLabel = sliceInfo.method === 'arc' ? '里程法' : '下标法';
+        var methodLabel = sliceInfo.method === 'transfer' ? 'Transfer 自带站序'
+          : sliceInfo.method === 'arc' ? '里程法' : '下标法';
         var sText = sliceInfo.method === 'arc'
           ? ('s_on=' + Math.round(sliceInfo.sOn) + 'm，s_off=' + Math.round(sliceInfo.sOff) + 'm')
           : (sliceInfo.mileageUnavailable ? '里程法不可用' : '');
@@ -211,20 +212,22 @@ window.createMetroDebugPanel = function (options) {
           (sliceInfo.missing ? '（站序列缺失，只画上下车站）' : ''));
       });
     }
-    if (d.viaMissing) lines.push('途经站：缺失（只画上下车站）');
+    if (d.viaMissing) lines.push('途经站：部分路段仅有上下车站');
 
     if (state.AMap) {
       lines.push('插件：LineSearch=' + typeof state.AMap.LineSearch +
         '，StationSearch=' + typeof state.AMap.StationSearch +
         '，PlaceSearch=' + typeof state.AMap.PlaceSearch);
     }
+    var direct = (d.segmentSlices || []).filter(function (slice) { return slice.method === 'transfer'; }).length;
+    if (direct) lines.push('途经站来源：Transfer 自带站序，共 ' + direct + ' 段');
     if (d.lineSearch && d.lineSearch.length) {
       d.lineSearch.forEach(function (info) {
         if (info.status === 'hit') {
-          lines.push('途经站来源：' + info.source + ' / ' + info.keyword + '，' +
+          lines.push('线路站表：' + info.source + ' / ' + info.keyword + '，' +
             info.stations.length + ' 个站');
         } else {
-          lines.push('途经站来源：四种来源均失败，途经站缺失');
+          lines.push('线路站表：' + info.lineName + ' 未取得');
         }
         (info.attempts || []).forEach(function (attempt) {
           lines.push('  [' + attempt.source + ']「' + attempt.keyword + '」status=' + attempt.status +
@@ -233,7 +236,7 @@ window.createMetroDebugPanel = function (options) {
             '，首条 keys=' + (attempt.firstKeys || '无'));
         });
       });
-    } else if (state.plans.length) {
+    } else if (state.plans.length && (!direct || state.lineLoading)) {
       lines.push('途经站来源：' + (state.lineLoading ? '加载中…' : '尚未加载/未命中'));
     }
     if (d.usedStopsFallback) lines.push('兜底：用站点坐标连线（没有 transit.path）');

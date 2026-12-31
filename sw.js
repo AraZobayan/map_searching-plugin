@@ -1,5 +1,5 @@
 // 源码预览使用下面的版本和清单。发布时由 tools/build.cjs 生成这一段。
-const VERSION = '6.3.0';
+const VERSION = '6.3.1';
 const files = [
   './', 'style.css', 'manifest.webmanifest',
   'assets/shop.svg', 'assets/shop-180.png', 'assets/shop-192.png', 'assets/shop-512.png',

@@ -3,7 +3,7 @@ window.createMetroResultPanel = function (options) {
   'use strict';
   var { state, els, routeParser, poiCategories, poiSearch, poiStationKey, applyShopTimes,
     destinationName, walkMatchText, shopTimeText, escapeHtml, formatDistance, updateDebug,
-    focusStation, focusShop, selectPlan, loadPoiForStationByKey, resetPoiResults,
+    focusStation, focusShop, selectPlan, loadPoiForStationByKey, loadExtraStations, resetPoiResults,
     runPoiForKeys, runPoiQueryForStations } = options;
   var ROLE_LABEL = { transfer: '换乘站', stop: '上下车站', via: '途经站', outside: '段外站' };
   var portrait = window.matchMedia && window.matchMedia('(max-width: 659px) and (orientation: portrait)');
@@ -72,7 +72,14 @@ window.createMetroResultPanel = function (options) {
       return;
     }
     var list = state.poiActive && state.poiStations.length ? state.poiStations : state.stations;
-    els.stationList.innerHTML = list.map(function (station) {
+    var extraButton = '';
+    if (state.poiActive && state.extraLineNames.length) {
+      var loading = state.extraLineStatus === 'loading';
+      var label = loading ? '正在加载段外站…' : state.extraLineStatus === 'failed' ? '重试加载段外站' : '加载段外站';
+      extraButton = '<li><button class="station-load" type="button" id="extra-stations"' +
+        (loading || window.navigator?.onLine === false ? ' disabled' : '') + '>' + label + '</button></li>';
+    }
+    els.stationList.innerHTML = extraButton + list.map(function (station) {
       var kind = routeParser.stationKind(station);
       var key = poiStationKey(station);
       var extra = [];
@@ -112,7 +119,7 @@ window.createMetroResultPanel = function (options) {
       } else {
         var via = state.stations.filter(function (station) { return routeParser.stationKind(station) === 'via'; });
         summary.push('上下车站 ' + (state.stations.length - via.length) + ' · 途经站 ' + via.length);
-        if (state.debug.viaMissing) summary.push('途经站缺失，只显示上下车站。');
+        if (state.debug.viaMissing) summary.push('部分路段的途经站缺失，仅显示已确认的站点。');
         if (!state.stations.length) summary.push('没有解析到站点，请点开下方「调试信息」把 JSON 复制给开发者。');
         if (state.debug.usedStraightFallback) {
           summary.push('路线解析失败：地图上的红色虚线只是起终点示意，不是真实路线。');
@@ -344,6 +351,7 @@ window.createMetroResultPanel = function (options) {
       els.stationList.addEventListener('click', function (event) {
         var loadButton = event.target.closest ? event.target.closest('.station-load') : null;
         if (loadButton) {
+          if (loadButton.id === 'extra-stations') return loadExtraStations();
           loadPoiForStationByKey(loadButton.getAttribute('data-station-key'));
           return;
         }
@@ -395,6 +403,7 @@ window.createMetroResultPanel = function (options) {
     if (els.poiRetry) {
       function updateNetwork() {
         els.poiRetry.disabled = !window.navigator.onLine;
+        if (state.extraLineNames.length) renderStationList();
         renderPoiPanel();
       }
       window.addEventListener('online', updateNetwork);

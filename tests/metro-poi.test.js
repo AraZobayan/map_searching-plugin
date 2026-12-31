@@ -1015,6 +1015,156 @@ test('同线凤起路与带地铁站后缀的站表记录相距约 253 米，仍
   assert.equal(app.buildPoiStationUniverse().length, 4);
 });
 
+function transferRide(on, off, stops, line = '1号线') {
+  const segment = ride(on, off, 600);
+  segment.instruction = '';
+  Object.assign(segment.transit, {
+    lines: [{ name: line + '(上行)' }],
+    via_num: stops.length,
+    via_stops: stops.map(x => ({ id: x.id, name: x.name, location: [x.lng, x.lat] })),
+  });
+  return segment;
+}
+
+function selectTrip(segments, search) {
+  const page = walkingQuery(segments, (pt, r, done) => done('complete', {
+    poiList: { pois: [{ id: 'hotel', name: '测试酒店', location: pt }] },
+  }));
+  const { s, app } = page;
+  s.AMap.LineSearch = class { search(...args) { search(...args); } };
+  s.AMap.Pixel = class {};
+  s.AMap.Polyline = class {};
+  s.origin = a;
+  s.selectedPlanIndex = -1;
+  app.selectPlan(0);
+  return page;
+}
+
+test('换乘自带完整站表时立即查店，按乘车顺序选八站，手动取整线不改路线和店铺', async () => {
+  const one = transferRide(a, b, [stop('中间', 120.01)]);
+  const via = Array.from({ length: 5 }, (_, i) => stop('经' + i, 120.03 + i * 0.01));
+  const dest = stop('末站', 120.08);
+  const two = transferRide(c, dest, via, '19路');
+  two.transit_mode = 'BUS';
+  two.transit.via_num = '5';
+  const extra = stop('段外', 120.09);
+  const sent = [];
+  const { s, app, calls, els } = selectTrip([one, walk([b.lng, b.lat], [c.lng, c.lat]), two], (name, done) => {
+    sent.push(name);
+    const stations = name === '19路' ? [c, ...via, dest, extra] : [a, stop('异号', 120.01), b];
+    done('complete', { lineInfo: [{ name, stations }] });
+  });
+  assert.equal(s.lineLoading, false);
+  assert.equal(els['poi-query-btn'].disabled, false);
+  assert.equal(s.debug.viaMissing, false);
+  assert.deepEqual(Array.from(s.stations, x => x.id), ['A', '中间', 'B', 'C', '经0', '经1', '经2', '经3', '经4', '末站']);
+  assert.deepEqual(Array.from(app.selectKeyStations(), x => x.id), ['末站', '经4', '经3', '经2', '经1', '经0', 'A', 'C']);
+  assert.ok(app.computeStationToB(s.plans[0], s.stations).map['id:经3'].seconds > 0);
+  await app.runPoiForKeys();
+  assert.equal(calls.length, 8);
+  assert.deepEqual(sent, []);
+  const before = { stations: s.stations, shop: s.poiOverlays[0], line: s.routeLegs[0], fits: s.debug.fitCalls };
+  await Promise.all([app.loadExtraStations(), app.loadExtraStations()]);
+  assert.deepEqual(sent, ['1号线', '19路']);
+  assert.equal(s.poiLineOverlays.length, 1);
+  assert.equal(s.poiStations.length, 11);
+  assert.equal(s.stations, before.stations);
+  assert.equal(s.poiOverlays[0], before.shop);
+  assert.equal(s.routeLegs[0], before.line);
+  assert.equal(s.debug.fitCalls, before.fits);
+  assert.equal(calls.length, 8);
+  await app.loadPoiForStationByKey(extra.key);
+  assert.equal(calls.length, 9);
+  assert.equal(calls.at(-1).center.lng, extra.lng);
+});
+
+test('明确零站不补查，缺失、数量不符或坏坐标均回退，完整段不受同线补查影响', async () => {
+  const adjacent = transferRide(b, c, [], '2号线');
+  adjacent.transit.via_num = '0';
+  delete adjacent.transit.via_stops;
+  const mid = stop('中间', 120.01);
+  const first = transferRide(a, b, [mid]);
+  const other = stop('回程站', 120.012, 30.001);
+  const sent = [];
+  const { app, s } = selectTrip([first, adjacent, ride(c, end, 600)], (name, done) => {
+    sent.push(name);
+    done('complete', { lineInfo: [{ name, stations: [c, other, end] }] });
+  });
+  assert.equal(s.lineLoading, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(s.lineLoading, false);
+  assert.deepEqual(sent, ['1号线']);
+  assert.deepEqual(Array.from(s.stations, x => x.name), ['A', '中间', 'B', 'C', '回程站', 'D']);
+  assert.deepEqual(Array.from(s.debug.segmentSlices, x => x.method), ['transfer', 'transfer', 'arc']);
+  assert.equal(s.debug.viaMissing, false);
+  const missing = seg => Array.from(app.planLineNames({ segments: [seg] }, { missingOnly: true }));
+  assert.deepEqual(missing(adjacent), []);
+  for (const invalid of [{ via_num: '' }, { via_num: null }, { via_num: 2 }, { via_num: 0 },
+    { via_stops: [] }, { via_stops: [null] }, { via_stops: [a] }, { via_stops: [b] },
+    { via_stops: [{ name: '无坐标' }] }, { via_stops: [{ name: '无效', location: [null, 30] }] }]) {
+    const trip = { ...first, transit: { ...first.transit, ...invalid } };
+    assert.deepEqual(missing(trip), ['1号线']);
+    assert.equal(app.segmentArcSliceStations(trip, { stations: [a, mid, b] }).method, 'arc');
+  }
+});
+
+test('换乘自带反向与折返站序时保留每次访问，不按折线或其他方向重排', () => {
+  const { app } = loadApp();
+  const mid = stop('途中', 120.01);
+  const trip = transferRide(b, a, [mid, c, mid]);
+  trip.transit.path.reverse();
+  const stations = app.buildStations([{ segments: [trip] }], { '1号线': { stations: [a, b] } });
+  assert.deepEqual(Array.from(stations, x => x.id), ['B', '途中', 'C', 'A']);
+  assert.deepEqual(Array.from(stations[1].visits, v => v.order), [1, 3]);
+});
+
+test('手动加载段外站仅重试失败线路，补齐后复用缓存并保留经过站', async () => {
+  const sent = [];
+  let fail = true;
+  const { app, s } = selectTrip([transferRide(a, b, []), transferRide(b, c, [], '2号线')], (name, done) => {
+    sent.push(name);
+    if (fail && name === '2号线') return done('no_data', {});
+    const stations = name === '1号线' ? [a, b, stop('西', 120.04)] : [b, c, stop('东', 120.05)];
+    done('complete', { lineInfo: [{ name, stations }] });
+  });
+  app.ensurePoiStage();
+  await app.loadExtraStations();
+  assert.equal(s.extraLineStatus, 'failed');
+  assert.deepEqual(Array.from(s.extraLineNames), ['2号线']);
+  assert.equal(s.poiLineOverlays.length, 1);
+  fail = false;
+  await app.loadExtraStations();
+  assert.deepEqual(sent, ['1号线', '2号线', '2号线']);
+  assert.equal(s.extraLineStatus, 'idle');
+  assert.equal(s.poiLineOverlays.length, 2);
+  assert.deepEqual(Array.from(s.stations, x => x.name), ['A', 'B', 'C']);
+  app.resetPoiState();
+  app.ensurePoiStage();
+  await app.loadExtraStations();
+  assert.equal(sent.length, 3);
+});
+
+test('加载段外站时切换方案，旧回调不污染新方案或启动下一条线路', async () => {
+  const sent = [];
+  let finish;
+  const { app, s } = selectTrip([transferRide(a, b, []), transferRide(b, c, [], '2号线')], (name, done) => {
+    sent.push(name);
+    finish = done;
+  });
+  app.ensurePoiStage();
+  const pending = app.loadExtraStations();
+  s.plans.push({ segments: [transferRide(c, end, [], '3号线')] });
+  app.selectPlan(1);
+  app.ensurePoiStage();
+  finish('complete', { lineInfo: [{ name: '1号线', stations: [a, b, c] }] });
+  await pending;
+  assert.deepEqual(sent, ['1号线']);
+  assert.deepEqual(Array.from(s.extraLineNames), ['3号线']);
+  assert.deepEqual(Array.from(s.poiStations, x => x.id), ['C', 'D']);
+  assert.equal(s.extraLineStatus, 'idle');
+  assert.equal(s.poiLineOverlays.length, 0);
+});
+
 test('高德 2.0 的 via_stops 首次命中即停，反向乘车复用整线并排除相似线路', async () => {
   const { app } = loadApp();
   const sent = [];

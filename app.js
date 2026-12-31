@@ -48,7 +48,9 @@
     origin: null,         // 本次查询起点（用于重画）
     dest: null,           // 本次查询终点
     lineStations: {},     // 当前方案的线路名 → 候选站表（备用来源不保证整线站序）
-    lineLoading: false,   // 选中方案后正在加载线路站序列
+    lineLoading: false,   // 仅等待缺少途经站的乘车段
+    extraLineNames: [],   // 查店后可选的段外站，不阻塞周边查询
+    extraLineStatus: 'idle',
     planLoadToken: 0,     // 防止快速切换方案时旧请求覆盖新结果
     selectedPlanIndex: -1, // 当前选中的方案下标，-1 表示未选
     busy: false,
@@ -121,7 +123,7 @@
   var resultPanel = window.createMetroResultPanel({
     state, els, routeParser, poiCategories, poiSearch, poiStationKey, applyShopTimes,
     destinationName, walkMatchText, shopTimeText, escapeHtml, formatDistance, updateDebug,
-    focusStation, focusShop: renderer.focusShop, selectPlan, loadPoiForStationByKey,
+    focusStation, focusShop: renderer.focusShop, selectPlan, loadPoiForStationByKey, loadExtraStations,
     resetPoiResults, runPoiForKeys, runPoiQueryForStations,
   });
   var { renderPoiCategories, renderPoiList, renderPoiPlaceholder, renderPoiPanel,
@@ -446,13 +448,43 @@
     return poiSearch.selectKeyStations(state.stations);
   }
 
-  function ensurePoiStage() {
-    if (state.poiActive) return;
-    state.poiActive = true;
+  function refreshPoiStations() {
     state.poiStations = buildPoiStationUniverse();
     drawExtraStationMarkers();
     renderStationList();
+  }
+
+  function ensurePoiStage() {
+    if (state.poiActive) return;
+    state.poiActive = true;
+    state.extraLineNames = routeParser.planLineNames(state.plans[state.selectedPlanIndex])
+      .filter(function (name) { return !state.lineStations[name]; });
+    refreshPoiStations();
     renderPoiPanel();
+  }
+
+  // 只补灰色段外站。加载期间仍可查店，不能重画经过段或改变已选视野。
+  async function loadExtraStations() {
+    if (!state.poiActive || !state.extraLineNames.length || state.extraLineStatus === 'loading' || offline()) return;
+    var token = state.planLoadToken;
+    function isCurrent() { return token === state.planLoadToken && state.poiActive; }
+    state.extraLineStatus = 'loading';
+    renderStationList();
+    try {
+      var lines = await loadPlanLines(state.plans[state.selectedPlanIndex], state.extraLineNames, isCurrent);
+      if (!isCurrent()) return;
+      Object.assign(state.lineStations, lines);
+      state.debug.lineSearch = Object.values(state.lineStations);
+      state.extraLineNames = state.extraLineNames.filter(function (name) {
+        return !lines[name] || lines[name].status !== 'hit';
+      });
+    } catch (err) {
+      if (!isCurrent()) return;
+      state.debug.drawErrors.push('加载段外站失败：' + messageOf(err));
+    }
+    state.extraLineStatus = state.extraLineNames.length ? 'failed' : 'idle';
+    refreshPoiStations();
+    updateDebug();
   }
 
   function destinationName() {
@@ -497,6 +529,8 @@
     removeOverlayList(state.poiLineOverlays);
     state.poiLineOverlays = [];
     state.poiActive = false;
+    state.extraLineNames = [];
+    state.extraLineStatus = 'idle';
     state.poiDrawerOpen = false;
     state.poiLoading = false;
     shopCard.closeShopCard();
@@ -608,7 +642,13 @@
     fitOverlays(reason);
   }
 
-  // 选中某个方案：先画经过段/上下车站，再加载线路站序列并截取段内途经站
+  function loadPlanLines(plan, names, isCurrent) {
+    var query = state.lastQuery || {};
+    var context = lineSearch.buildRouteContext([plan]);
+    return lineSearch.loadAllLineStations(query.city || '', query.cityName || '', names, context, isCurrent);
+  }
+
+  // 方案中已有完整站序时，第一次绘制就能查店。
   function selectPlan(index) {
     if (index < 0 || index >= state.plans.length) return;
     if (state.selectedPlanIndex === index) {
@@ -616,7 +656,7 @@
       return;
     }
     var plan = state.plans[index];
-    var lineNames = routeParser.planLineNames(plan);
+    var lineNames = routeParser.planLineNames(plan, { missingOnly: true });
     var token = ++state.planLoadToken;
     state.focusedLeg = -1;
     state.selectedPlanIndex = index;
@@ -633,15 +673,11 @@
     setStatus(state.lineLoading ? '正在加载途经站…' : '');
     if (!state.lineLoading) return;
 
-    var query = state.lastQuery || {};
-    var context = lineSearch.buildRouteContext([plan]);
     function isCurrent() { return token === state.planLoadToken && state.selectedPlanIndex === index; }
-    lineSearch.loadAllLineStations(query.city || '', query.cityName || '', lineNames, context, isCurrent).then(function (lineStations) {
+    loadPlanLines(plan, lineNames, isCurrent).then(function (lineStations) {
       if (!isCurrent()) return;
       state.lineStations = lineStations || {};
-      state.debug.lineSearch = Object.keys(state.lineStations).map(function (name) {
-        return state.lineStations[name];
-      });
+      state.debug.lineSearch = Object.values(state.lineStations);
       state.lineLoading = false;
       refreshPlan(plan, 'select-line');
       setStatus('');
@@ -650,7 +686,7 @@
       state.lineLoading = false;
       state.lineStations = {};
       refreshPlan(plan, 'select-line-error', err);
-      setStatus('途经站加载失败，只显示上下车站。', 3500);
+      setStatus('部分途经站加载失败，已保留可用站点。', 3500);
     });
   }
 
@@ -989,6 +1025,7 @@
     buildPoiStationUniverse: buildPoiStationUniverse,
     drawFullLineStage: drawExtraStationMarkers,
     ensurePoiStage: ensurePoiStage,
+    loadExtraStations: loadExtraStations,
     runPoiQueryForStations: runPoiQueryForStations,
     runPoiForKeys: runPoiForKeys,
     loadPoiForStationByKey: loadPoiForStationByKey,
