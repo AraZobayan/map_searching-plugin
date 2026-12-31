@@ -10,7 +10,8 @@ async function check(browser, width, height, mobile) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/config.local.js', route => route.fulfill({ body: '' }));
-  await page.goto(pathToFileURL(path.resolve(__dirname, '../../index.html')).href);
+  const entry = process.argv.includes('--dist') ? '../../dist/index.html' : '../../index.html';
+  await page.goto(pathToFileURL(path.resolve(__dirname, entry)).href);
   if (mobile && height > width) {
     await page.locator('#city-picker input').fill('s');
     const lastCityBottom = await page.evaluate(() => {

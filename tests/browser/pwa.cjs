@@ -1,4 +1,4 @@
-// node tests/browser/pwa.cjs [--webkit]。仅监听本机随机端口，不读取密钥或访问高德。
+// node tests/browser/pwa.cjs [--webkit] [--dist]。仅监听本机随机端口，不读取密钥或访问高德。
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -6,11 +6,12 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { chromium, webkit } = require('playwright');
 
-const root = path.resolve(__dirname, '../..');
+const root = path.resolve(__dirname, '../..', process.argv.includes('--dist') ? 'dist' : '.');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-const assets = new Set(['', 'style.css', 'manifest.webmanifest', 'assets/shop.svg',
+const style = html.match(/rel="stylesheet" href="\.\/([^"]+)"/)[1];
+const assets = new Set(['', style, 'manifest.webmanifest', 'assets/shop.svg',
   'assets/shop-180.png', 'assets/shop-192.png', 'assets/shop-512.png']);
-for (const [, file] of html.matchAll(/<script src="\.\/([^"]+)"/g)) {
+for (const [, file] of html.matchAll(/<script (?:defer )?src="\.\/([^"]+)"/g)) {
   assert.notEqual(file, 'config.local.js');
   assets.add(file);
 }
@@ -22,10 +23,10 @@ let configRequests = 0;
 let configScript = 'window.MAP_CONFIG = {};';
 const server = http.createServer((req, res) => {
   const file = req.url.slice('/preview/'.length);
-  if (offline || !req.url.startsWith('/preview/') || (version === 2 && file === 'style.css')) {
+  if (offline || !req.url.startsWith('/preview/') || (version === 2 && file === 'assets/shop-192.png')) {
     return res.writeHead(503).end();
   }
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', file.startsWith('bundles/') ? 'public, max-age=31536000, immutable' : 'no-store');
   res.setHeader('Content-Type', types[path.extname(file)] || 'text/html; charset=utf-8');
   if (file === 'config.local.js') {
     configRequests++;
@@ -91,7 +92,7 @@ async function run(browser) {
   assert.ok(await notice.isHidden());
   await page.reload();
   assert.equal(await page.locator('body').getAttribute('data-build'), '1');
-  console.log('新版缺失样式时整批安装失败，旧版仍可用');
+  console.log('新版缺失图标时整批安装失败，旧版仍可用');
 
   version = 3;
   await search.fill('hangzhou');

@@ -1,21 +1,27 @@
-// 发布时随应用文件一起更新版本号，确保新文件写入独立缓存。
-const VERSION = '6.2.3';
-const base = self.registration.scope;
-const prefix = 'metro-shops:' + base + ':';
-const cacheName = prefix + VERSION;
-const assets = new Set([
+// 源码预览使用下面的版本和清单。发布时由 tools/build.cjs 生成这一段。
+const VERSION = '6.3.0';
+const files = [
   './', 'style.css', 'manifest.webmanifest',
   'assets/shop.svg', 'assets/shop-180.png', 'assets/shop-192.png', 'assets/shop-512.png',
   'cities.js', 'city-picker.js', 'place-picker.js', 'travel-time.js', 'memory-cache.js',
   'poi-categories.js', 'poi-search.js', 'poi-store.js', 'route-stations.js',
   'line-search.js', 'walking-poi.js', 'shop-card.js', 'debug-panel.js',
   'map-renderer.js', 'result-panel.js', 'app.js', 'pwa.js',
-].map(file => new URL(file, base).href));
+];
+// end-precache
+
+const base = self.registration.scope;
+const prefix = 'metro-shops:' + base + ':';
+const cacheName = prefix + VERSION;
+const assets = new Set(files.map(file => new URL(file, base).href));
 
 self.addEventListener('install', event => {
   // addAll 整批成功才写入，避免安装了一半的版本接管页面。
-  event.waitUntil(caches.open(cacheName).then(cache =>
-    cache.addAll(Array.from(assets, url => new Request(url, { cache: 'reload' })))));
+  // 带摘要的文件可以直接复用首屏下载的副本，固定路径的文件仍需获取本次发布的版本。
+  const requests = files.map(file => new Request(new URL(file, base), {
+    cache: file.startsWith('bundles/') ? 'default' : 'reload',
+  }));
+  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(requests)));
 });
 
 self.addEventListener('activate', event => {

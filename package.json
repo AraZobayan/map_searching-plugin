@@ -1,0 +1,12 @@
+{
+  "name": "metro-poi-map",
+  "private": true,
+  "scripts": {
+    "build": "node tools/build.cjs",
+    "test": "node --test tests/metro-poi.test.js tests/netlify-amap.test.mjs tests/build.test.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "sharp": "0.35.6"
+  }
+}

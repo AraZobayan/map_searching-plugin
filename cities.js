@@ -1,4 +1,4 @@
-/* 仅用于选择出行城市和确定地图初始视野。
+/*! 仅用于选择出行城市和确定地图初始视野。
  * 名称、拼音、区划码取自 AreaCity 的 ok_data_level3.csv（二级，直辖市合并）。
  * https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/tree/c6c6e35bea3066d674efe2cded189dc57a86e7d8
  * 中心点取自 https://geo.datav.aliyun.com/areas_v3/bound/all.json
